@@ -1,5 +1,10 @@
 # live-review
 
+[![npm](https://img.shields.io/npm/v/live-review)](https://www.npmjs.com/package/live-review)
+[![CI](https://github.com/mohab-kamle/live-review/actions/workflows/ci.yml/badge.svg)](https://github.com/mohab-kamle/live-review/actions/workflows/ci.yml)
+[![licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+![node](https://img.shields.io/node/v/live-review)
+
 Review a running web app together, while an AI coding agent makes the changes.
 
 You run your dev server as usual and put `live-review` in front of it. Reviewers open a link on
@@ -8,8 +13,15 @@ elements. You, the host, approve the comments you want. Your AI agent (Claude Co
 Gemini CLI, Copilot, or anything that can run a command) picks up the approved comments, edits the
 code and marks them done. Your dev server's hot reload updates everyone's page.
 
-![live-review demo](docs/demo.gif)
-<!-- GIF placeholder: record one session (two browsers, a comment, approve, agent edit, hot reload). -->
+![live-review demo: the reviewer comments, the host approves, the agent edits, both pages update](docs/demo.gif)
+
+**Try it in 30 seconds**, with your dev server already running:
+
+```sh
+npx live-review
+```
+
+Open the HOST link it prints, send the REVIEWER link to someone, and move your mouse.
 
 ## Quickstart
 
