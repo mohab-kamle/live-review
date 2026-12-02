@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [20, 22]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,10 +33,14 @@ jobs:
       - name: Package contents
         run: npm pack --dry-run
 
-  node18-runtime:
-    # The test tools need Node 20+, but the published command supports Node 18.17+.
-    name: ubuntu-latest / Node 18 (built CLI)
+  older-node-runtime:
+    # The test tools (Vitest) need Node 22.12+, but the published command supports Node 18.17+.
+    name: ubuntu-latest / Node ${{ matrix.node }} (built CLI)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -47,8 +51,8 @@ jobs:
       - run: npm run build
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
-      - name: Run the built command on Node 18
+          node-version: ${{ matrix.node }}
+      - name: Run the built command on Node ${{ matrix.node }}
         run: |
           node dist/cli.js --version
           node dist/cli.js --help
