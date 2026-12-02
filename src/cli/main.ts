@@ -1,7 +1,7 @@
 // The `live-review` command. With no subcommand it starts a review session in front of a running
 // dev server; `comments`, `watch` and `init` are for the AI agent and project setup.
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startSession } from '../server/session.ts';
@@ -10,8 +10,18 @@ import { COMMENTS_FILE } from '../shared/protocol.ts';
 import { COMMENTS_USAGE, printable, runCommentsCommand, watchApproved } from './comments.ts';
 import { runInit } from './init.ts';
 
-/** The package's root: dist/cli.js sits one level below it. */
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
+/** The package's root: the nearest folder up from this file that holds package.json. */
+function packageRoot(): string {
+  let directory = dirname(fileURLToPath(import.meta.url));
+  while (!existsSync(join(directory, 'package.json'))) {
+    const parent = dirname(directory);
+    if (parent === directory) throw new Error('live-review cannot find its own package.json.');
+    directory = parent;
+  }
+  return directory;
+}
+
+const ROOT = packageRoot();
 const fromRoot = (...parts: string[]) => resolve(ROOT, ...parts);
 
 export const HELP = `live-review: review a running dev server together, and let an AI agent work the comments.
@@ -23,6 +33,7 @@ Start a session in front of your dev server:
   --port <n>            Port for the review proxy (default 4747, or any free port if taken).
   --proxy /path=<url>   Also forward /path/* to another local backend, prefix removed. Repeatable.
   --no-tunnel           No public tunnel: serve on this machine and the local network only.
+  --host <address>      Address to listen on. Default 127.0.0.1, or 0.0.0.0 with --no-tunnel.
   --max-reviewers <n>   Refuse reviewers beyond n at once. The host always gets in.
 
 For the AI agent (run in the same directory as the session):
@@ -96,6 +107,7 @@ async function start(args: string[], io: Io): Promise<number> {
       port: { type: 'string' },
       proxy: { type: 'string', multiple: true },
       'no-tunnel': { type: 'boolean' },
+      host: { type: 'string' },
       'max-reviewers': { type: 'string' },
     },
   });
@@ -114,6 +126,7 @@ async function start(args: string[], io: Io): Promise<number> {
     proxies: values.proxy ?? [],
     port: positiveInteger(values.port, '--port') ?? DEFAULT_PORT,
     tunnel,
+    bindHost: values.host,
     maxReviewers: positiveInteger(values['max-reviewers'], '--max-reviewers'),
     cwd: io.cwd,
     log: io.err,

@@ -21,6 +21,8 @@ export interface SessionOptions {
   /** The port to listen on; 0 picks a free one. */
   port?: number;
   tunnel?: boolean;
+  /** The address to listen on. Default 127.0.0.1 with a tunnel, 0.0.0.0 without. */
+  bindHost?: string;
   maxReviewers?: number;
   /** The directory whose .live-review/comments.json holds the comments. */
   cwd?: string;
@@ -178,7 +180,8 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   });
   const useTunnel = options.tunnel ?? true;
   // Without a tunnel the point is other devices on the network, so listen on every interface.
-  const port = await listen(server, options.port ?? 0, useTunnel ? '127.0.0.1' : '0.0.0.0');
+  const bindHost = options.bindHost ?? (useTunnel ? '127.0.0.1' : '0.0.0.0');
+  const port = await listen(server, options.port ?? 0, bindHost);
 
   let tunnel: Tunnel | undefined;
   const close = async () => {
@@ -195,8 +198,11 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     throw error;
   }
 
-  const local = `http://127.0.0.1:${port}`;
-  const lanLinks = useTunnel ? [] : lanAddresses().map((ip) => `http://${ip}:${port}/`);
+  const everywhere = bindHost === '0.0.0.0' || bindHost === '::';
+  const localHost = everywhere ? '127.0.0.1' : bindHost.includes(':') ? `[${bindHost}]` : bindHost;
+  const local = `http://${localHost}:${port}`;
+  const lanLinks =
+    useTunnel || !everywhere ? [] : lanAddresses().map((ip) => `http://${ip}:${port}/`);
   const publicUrl = tunnel?.url ?? lanLinks[0]?.replace(/\/$/, '') ?? local;
   const withToken = (origin: string) => `${origin}/?${HOST_PARAM}=${hostToken}`;
   return {
