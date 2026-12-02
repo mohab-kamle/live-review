@@ -1,0 +1,51 @@
+{
+  "name": "live-review",
+  "version": "0.1.0",
+  "description": "Review a running dev server together: shared cursors, pinned comments, host approval, and a CLI any AI coding agent can work the comments from.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "live-review": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "agents"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "keywords": [
+    "review",
+    "dev-server",
+    "proxy",
+    "collaboration",
+    "comments",
+    "ai-agent",
+    "hmr",
+    "tunnel"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "check": "npm run lint && npm run typecheck && npm run build && npm test",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
