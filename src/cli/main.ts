@@ -1,0 +1,207 @@
+// The `live-review` command. With no subcommand it starts a review session in front of a running
+// dev server; `comments`, `watch` and `init` are for the AI agent and project setup.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { startSession } from '../server/session.ts';
+import { COMMON_PORTS, detectTarget, resolveTarget } from '../server/target.ts';
+import { COMMENTS_FILE } from '../shared/protocol.ts';
+import { COMMENTS_USAGE, printable, runCommentsCommand, watchApproved } from './comments.ts';
+import { runInit } from './init.ts';
+
+/** The package's root: dist/cli.js sits one level below it. */
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const fromRoot = (...parts: string[]) => resolve(ROOT, ...parts);
+
+export const HELP = `live-review: review a running dev server together, and let an AI agent work the comments.
+
+Start a session in front of your dev server:
+  live-review [--target http://localhost:5173] [options]
+
+  --target <url>        The dev server. Default: the first of ports ${COMMON_PORTS.join(', ')} that answers.
+  --port <n>            Port for the review proxy (default 4747, or any free port if taken).
+  --proxy /path=<url>   Also forward /path/* to another local backend, prefix removed. Repeatable.
+  --no-tunnel           No public tunnel: serve on this machine and the local network only.
+  --max-reviewers <n>   Refuse reviewers beyond n at once. The host always gets in.
+
+For the AI agent (run in the same directory as the session):
+  live-review comments list [--status approved] [--json]
+  live-review comments working <id>
+  live-review comments done <id> "what changed"
+  live-review comments skip <id> "why not"
+  live-review watch [--once]     One JSON line per comment the host approves.
+
+Set a project up for AI agents (skill, AGENTS.md, .gitignore):
+  live-review init
+
+Comments are kept in ${COMMENTS_FILE} in the current directory.`;
+
+interface Io {
+  out(line: string): void;
+  err(line: string): void;
+  cwd: string;
+}
+
+const defaultIo: Io = {
+  out: (line) => process.stdout.write(`${line}\n`),
+  err: (line) => process.stderr.write(`${line}\n`),
+  cwd: process.cwd(),
+};
+
+function version(): string {
+  const pkg = JSON.parse(readFileSync(fromRoot('package.json'), 'utf8')) as { version: string };
+  return pkg.version;
+}
+
+function positiveInteger(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 0) throw new Error(`${flag} must be a whole number.`);
+  return number;
+}
+
+const DEFAULT_PORT = 4747;
+
+function banner(
+  session: Awaited<ReturnType<typeof startSession>>,
+  tunnel: boolean,
+  target: string,
+) {
+  const lines = [
+    '',
+    `live-review is running in front of ${target}. Ctrl+C stops it${tunnel ? ' and closes the tunnel' : ''}.`,
+    '',
+    '  HOST (you), keep this to yourself. It lets its holder approve comments:',
+    `    ${session.hostLink}`,
+    `    ${session.localHostLink}  (this machine)`,
+    '',
+    '  REVIEWERS, share only with them:',
+    `    ${session.reviewerLink}`,
+    ...session.lanLinks.slice(1).map((link) => `    ${link}  (other network address)`),
+    '',
+    `Anyone holding a link can use your dev server${tunnel ? ' from anywhere' : ' from your network'} until you stop this.`,
+    `Comments: ${session.commentsFile}`,
+    'Agent: live-review watch   (or: live-review comments list --status approved)',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+async function start(args: string[], io: Io): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      target: { type: 'string' },
+      port: { type: 'string' },
+      proxy: { type: 'string', multiple: true },
+      'no-tunnel': { type: 'boolean' },
+      'max-reviewers': { type: 'string' },
+    },
+  });
+  const target = values.target ? await resolveTarget(values.target) : await detectTarget();
+  if (!target) {
+    io.err(
+      `No dev server answers on ports ${COMMON_PORTS.join(', ')}. Start it, or pass --target http://localhost:<port>.`,
+    );
+    return 1;
+  }
+  const tunnel = !values['no-tunnel'];
+  const overlayScript = readFileSync(fromRoot('dist', 'overlay.js'));
+  const session = await startSession({
+    target,
+    overlayScript,
+    proxies: values.proxy ?? [],
+    port: positiveInteger(values.port, '--port') ?? DEFAULT_PORT,
+    tunnel,
+    maxReviewers: positiveInteger(values['max-reviewers'], '--max-reviewers'),
+    cwd: io.cwd,
+    log: io.err,
+  });
+  io.out(banner(session, tunnel, target.url.origin));
+  for (const spec of values.proxy ?? []) {
+    io.out(`Forwarding ${spec.split('=')[0]}/* -> ${spec.slice(spec.indexOf('=') + 1)}`);
+  }
+
+  await new Promise<void>((done) => {
+    let stopping = false;
+    const stop = () => {
+      if (stopping) return;
+      stopping = true;
+      io.err('Stopping live-review…');
+      session.close().finally(done);
+    };
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
+      process.once(signal, stop);
+    }
+  });
+  return 0;
+}
+
+async function watch(args: string[], io: Io): Promise<number> {
+  const { values } = parseArgs({
+    args,
+    options: { once: { type: 'boolean' }, interval: { type: 'string' } },
+  });
+  const controller = new AbortController();
+  process.once('SIGINT', () => controller.abort());
+  process.once('SIGTERM', () => controller.abort());
+  await watchApproved({
+    file: resolve(io.cwd, COMMENTS_FILE),
+    once: values.once,
+    intervalMs: positiveInteger(values.interval, '--interval'),
+    write: io.out,
+    warn: io.err,
+    signal: controller.signal,
+  });
+  return 0;
+}
+
+function init(io: Io): number {
+  const skill = readFileSync(fromRoot('skills', 'live-review', 'SKILL.md'), 'utf8');
+  const snippet = readFileSync(fromRoot('agents', 'AGENTS.snippet.md'), 'utf8');
+  for (const line of runInit(io.cwd, { skill, snippet })) io.out(`- ${line}`);
+  io.out('Done. Start a session with: npx live-review');
+  return 0;
+}
+
+/** Runs the command line and returns the exit code. */
+export async function main(argv: string[], io: Io = defaultIo): Promise<number> {
+  const [command, ...rest] = argv;
+  try {
+    switch (command) {
+      case '-h':
+      case '--help':
+      case 'help':
+        io.out(HELP);
+        return 0;
+      case '-v':
+      case '--version':
+        io.out(version());
+        return 0;
+      case 'comments': {
+        if (rest.length === 0) {
+          io.err(COMMENTS_USAGE);
+          return 1;
+        }
+        const result = runCommentsCommand(rest, resolve(io.cwd, COMMENTS_FILE));
+        if (result.output) io.out(result.output);
+        if (result.error) io.err(printable(result.error));
+        return result.code;
+      }
+      case 'watch':
+        return await watch(rest, io);
+      case 'init':
+        return init(io);
+      case 'start':
+        return await start(rest, io);
+      default:
+        if (command === undefined || command.startsWith('-')) return await start(argv, io);
+        io.err(`Unknown command "${command}".\n\n${HELP}`);
+        return 1;
+    }
+  } catch (error) {
+    io.err(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
