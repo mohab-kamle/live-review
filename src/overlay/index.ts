@@ -295,7 +295,12 @@ class LiveReview {
           return;
         }
         const target = appElementOf(event, this.host);
-        if (!target) return;
+        if (!target) {
+          // Over the overlay's own controls the spot means nothing to anyone else: hide the
+          // cursor rather than leave it frozen on whatever app element it last crossed.
+          this.leaveCursor();
+          return;
+        }
         this.pointer = { x: event.clientX, y: event.clientY, target };
         sendCursor();
       },
@@ -330,6 +335,8 @@ class LiveReview {
       () => {
         this.redraw();
         if (this.isHost) sendView();
+        // The page moved under a still pointer: anchor the cursor to what is under it now.
+        if (this.pointer && this.refreshPointerTarget()) sendCursor();
       },
       { passive: true },
     );
@@ -393,6 +400,25 @@ class LiveReview {
     this.state.composing = this.targetFor(target);
     this.state.minimised = false;
     this.renderControls();
+  }
+
+  /** Hides this person's cursor for everyone until the pointer is back over the app. */
+  private leaveCursor(): void {
+    if (!this.pointer) return;
+    this.pointer = undefined;
+    this.send({ type: 'cursor-leave' });
+  }
+
+  /** Re-reads the app element under a still pointer. False when the overlay is there instead. */
+  private refreshPointerTarget(): boolean {
+    if (!this.pointer) return false;
+    const under = document.elementFromPoint(this.pointer.x, this.pointer.y);
+    if (!under || under === this.host) {
+      this.leaveCursor();
+      return false;
+    }
+    this.pointer.target = under;
+    return true;
   }
 
   private sendCursor(): void {

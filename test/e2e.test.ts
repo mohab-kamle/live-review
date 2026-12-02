@@ -235,6 +235,43 @@ describe('against a Vite dev server', () => {
       await browser.close();
     }
   }, 60_000);
+
+  it("hides a reviewer's cursor while they are over the overlay's controls", async (context) => {
+    const chromium = await loadChromium();
+    if (!chromium) {
+      context.skip('No Chromium for playwright-core on this machine.');
+      return;
+    }
+    const browser = await chromium.launch();
+    try {
+      const join = async (url: string, name: string) => {
+        const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+        page.setDefaultTimeout(10_000);
+        await page.goto(url);
+        await page.waitForSelector('live-review-overlay', { state: 'attached' });
+        await page.fill('live-review-overlay >> input', name);
+        await page.click('live-review-overlay >> button[type="submit"]');
+        await page.waitForSelector('live-review-overlay >> [role="toolbar"]');
+        return page;
+      };
+      const host = await join(`${cli.base}/?live-review-host=${cli.hostToken}`, 'Hana');
+      const reviewer = await join(`${cli.base}/`, 'Rami');
+      const message = await reviewer.locator('#msg').boundingBox();
+      if (!message) throw new Error('no #msg on the page');
+      await reviewer.mouse.move(message.x + 5, message.y + 5, { steps: 5 });
+      await host.waitForSelector('live-review-overlay >> .cursor >> text=Rami');
+      const toolbar = await reviewer
+        .locator('live-review-overlay >> [role="toolbar"]')
+        .boundingBox();
+      if (!toolbar) throw new Error('no toolbar');
+      await reviewer.mouse.move(toolbar.x + toolbar.width / 2, toolbar.y + toolbar.height / 2, {
+        steps: 5,
+      });
+      await host.waitForSelector('live-review-overlay >> .cursor', { state: 'detached' });
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
 });
 
 function mainJs(text: string): string {
