@@ -1,0 +1,126 @@
+// The check the review server runs on every message a page sends. Anyone holding the reviewer link
+// can open a socket, so nothing a client sends is trusted: a message that fails here is dropped, and
+// one that passes is rebuilt from its known fields only.
+import {
+  type Anchor,
+  type ClientMessage,
+  HOST_DECISIONS,
+  type HostDecision,
+  LIMITS,
+} from '../shared/protocol.ts';
+
+type Fields = Record<string, unknown>;
+
+const isFields = (value: unknown): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The string when it fits the bounds, otherwise undefined. */
+function text(value: unknown, min: number, max: number, trim = false): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const result = trim ? value.trim() : value;
+  return result.length >= min && result.length <= max ? result : undefined;
+}
+
+function fraction(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : undefined;
+}
+
+const page = (value: unknown) => text(value, 1, LIMITS.page);
+const selector = (value: unknown) => text(value, 1, LIMITS.selector);
+const snippet = (value: unknown) => text(value, 0, LIMITS.snippet);
+
+function anchor(value: unknown): Anchor | undefined {
+  if (!isFields(value)) return undefined;
+  const parsed = {
+    page: page(value.page),
+    selector: selector(value.selector),
+    x: fraction(value.x),
+    y: fraction(value.y),
+  };
+  const { page: p, selector: s, x, y } = parsed;
+  return p !== undefined && s !== undefined && x !== undefined && y !== undefined
+    ? { page: p, selector: s, x, y }
+    : undefined;
+}
+
+function decision(value: unknown): HostDecision | undefined {
+  return HOST_DECISIONS.find((each) => each === value);
+}
+
+/** True when no field the message needs came out undefined. */
+function complete<T extends Fields>(message: T): boolean {
+  return Object.values(message).every((value) => value !== undefined);
+}
+
+function parseHello(input: Fields): ClientMessage | undefined {
+  const name = text(input.name, 1, LIMITS.name, true);
+  if (name === undefined) return undefined;
+  if (input.token === undefined) return { type: 'hello', name };
+  const token = text(input.token, 0, LIMITS.token);
+  return token === undefined ? undefined : { type: 'hello', name, token };
+}
+
+function parseView(input: Fields): ClientMessage | undefined {
+  const href = text(input.href, 1, LIMITS.page);
+  if (href === undefined || !isFields(input.scroll)) return undefined;
+  const at = fraction(input.scroll.fraction);
+  if (at === undefined) return undefined;
+  if (input.scroll.anchor === undefined) return { type: 'view', href, scroll: { fraction: at } };
+  const scrollAnchor = anchor(input.scroll.anchor);
+  return scrollAnchor
+    ? { type: 'view', href, scroll: { anchor: scrollAnchor, fraction: at } }
+    : undefined;
+}
+
+function parseFields(input: Fields): ClientMessage | undefined {
+  switch (input.type) {
+    case 'hello':
+      return parseHello(input);
+    case 'cursor': {
+      const at = anchor(input.anchor);
+      return at ? { type: 'cursor', anchor: at } : undefined;
+    }
+    case 'cursor-leave':
+      return { type: 'cursor-leave' };
+    case 'point': {
+      const message = {
+        type: 'point' as const,
+        page: page(input.page),
+        selector: selector(input.selector),
+        snippet: snippet(input.snippet),
+      };
+      return complete(message) ? (message as ClientMessage) : undefined;
+    }
+    case 'point-clear':
+      return { type: 'point-clear' };
+    case 'view':
+      return parseView(input);
+    case 'comment-add': {
+      const message = {
+        type: 'comment-add' as const,
+        page: page(input.page),
+        selector: selector(input.selector),
+        snippet: snippet(input.snippet),
+        text: text(input.text, 1, LIMITS.text, true),
+      };
+      return complete(message) ? (message as ClientMessage) : undefined;
+    }
+    case 'comment-decide': {
+      const message = {
+        type: 'comment-decide' as const,
+        id: text(input.id, 1, LIMITS.id),
+        decision: decision(input.decision),
+      };
+      return complete(message) ? (message as ClientMessage) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** The message if it is well formed, otherwise undefined. */
+export function parseClientMessage(input: unknown): ClientMessage | undefined {
+  return isFields(input) ? parseFields(input) : undefined;
+}
