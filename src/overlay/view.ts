@@ -56,7 +56,7 @@ export const STYLES = `
 [hidden] { display: none !important; }
 * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 .layer { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; }
-.cursor { position: fixed; transform: translate(-2px, -2px); transition: left 60ms linear, top 60ms linear; }
+.cursor { position: fixed; left: 0; top: 0; will-change: transform; }
 .cursor svg { display: block; }
 .tag { display: inline-block; margin: 2px 0 0 10px; padding: 2px 8px; border-radius: 999px;
   color: #fff; font-size: 12px; line-height: 16px; white-space: nowrap; }
@@ -108,7 +108,6 @@ textarea { min-height: 80px; resize: vertical; }
 .quote { font-size: 12px; color: var(--lr-muted); overflow-wrap: anywhere; }
 .notice { padding: 8px 12px; font-size: 13px; }
 .mode-hint { font-size: 12px; color: var(--lr-muted); padding: 0 6px; }
-@media (prefers-reduced-motion: reduce) { .cursor { transition: none; } }
 @media (max-width: 480px) { .dock { right: 8px; bottom: 8px; max-width: calc(100vw - 16px); } }
 `;
 
@@ -166,7 +165,7 @@ function tag(person: Person): HTMLSpanElement {
   return node;
 }
 
-/** Cursors, outlines and comment pins for the people and comments on this page. */
+/** Outlines and comment pins for the people and comments on this page. */
 export function renderMarks(
   layer: HTMLElement,
   state: OverlayState,
@@ -203,15 +202,29 @@ export function renderMarks(
     });
     layer.append(outline);
   }
+}
+
+/** Where each remote cursor on this page should be, for the glider to move it there. */
+export function cursorTargets(
+  state: OverlayState,
+  page: string,
+): Map<string, { point: { x: number; y: number }; key: string; make: () => HTMLElement }> {
+  const byId = new Map(state.people.map((person) => [person.id, person]));
+  const targets = new Map<
+    string,
+    { point: { x: number; y: number }; key: string; make: () => HTMLElement }
+  >();
   for (const [id, anchor] of state.cursors) {
     const person = byId.get(id);
     const point = person ? screenPointFor(anchor, page) : null;
     if (!person || !point) continue;
-    const cursor = element('div', { class: 'cursor' }, arrow(person.colour), tag(person));
-    cursor.style.left = `${point.x}px`;
-    cursor.style.top = `${point.y}px`;
-    layer.append(cursor);
+    targets.set(id, {
+      point,
+      key: `${person.name}|${person.colour}`,
+      make: () => element('div', { class: 'cursor' }, arrow(person.colour), tag(person)),
+    });
   }
+  return targets;
 }
 
 function initials(name: string): string {

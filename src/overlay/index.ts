@@ -12,8 +12,10 @@ import {
 } from '../shared/protocol.ts';
 import { elementFor, selectorFor, snippetOf } from '../shared/selector.ts';
 import { fractionsWithin, pageKeyFor, scrollFraction, scrollTo } from './geometry.ts';
+import { CursorGlider } from './glide.ts';
 import { ReviewSocket } from './socket.ts';
 import {
+  cursorTargets,
   element,
   flash,
   type Mode,
@@ -34,7 +36,7 @@ const NAME_KEY = 'live-review:name';
 const TOKEN_KEY = 'live-review:host-token';
 const FOLLOW_KEY = 'live-review:follow';
 const MINIMISED_KEY = 'live-review:minimised';
-const CURSOR_INTERVAL_MS = 50;
+const CURSOR_INTERVAL_MS = 33;
 const VIEW_INTERVAL_MS = 150;
 const ROUTE_POLL_MS = 300;
 const NOTICE_MS = 4000;
@@ -128,6 +130,11 @@ class LiveReview {
   private readonly shadow = this.host.attachShadow({ mode: 'open' });
   private readonly layer = element('div', { class: 'layer' });
   private readonly flashLayer = element('div', { class: 'layer' });
+  private readonly cursorLayer = element('div', { class: 'layer' });
+  private readonly glider = new CursorGlider(
+    this.cursorLayer,
+    () => matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
   private readonly dock = element('div', { class: 'dock' });
   private readonly notice = element('div', { class: 'card' });
   private readonly panel = element('div', {
@@ -244,7 +251,7 @@ class LiveReview {
     style.textContent = STYLES;
     for (const card of [this.notice, this.panel, this.composer, this.nameForm]) card.hidden = true;
     this.dock.append(this.notice, this.panel, this.composer, this.nameForm, this.bar);
-    this.shadow.append(style, this.layer, this.flashLayer, this.dock);
+    this.shadow.append(style, this.layer, this.cursorLayer, this.flashLayer, this.dock);
     document.documentElement.append(this.host);
     this.listen();
     this.socket.connect();
@@ -551,6 +558,7 @@ class LiveReview {
       const item = this.shadow.querySelector(`[data-comment="${CSS.escape(id)}"]`);
       item?.scrollIntoView({ block: 'nearest' });
     });
+    this.glider.update(cursorTargets(this.state, this.page));
   }
 
   /** Redraws the controls, keeping keyboard focus on the same control across the redraw. */

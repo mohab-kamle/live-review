@@ -184,6 +184,9 @@ commands from the same directory.
 A `~/.cloudflared/config.yml` (from a named tunnel) can stop quick tunnels. Move it aside while
 reviewing, or use `--no-tunnel`.
 
+**On Windows Git Bash, `--proxy /api=...` fails with a Windows path.** Git Bash turns arguments that start with `/` into
+Windows paths. Run `MSYS_NO_PATHCONV=1 npx live-review --proxy /api=http://127.0.0.1:8000`, or use PowerShell or cmd.
+
 **A strict Content Security Policy blocks the overlay.**
 The overlay is a same-origin script and connects to a same-origin socket, so `script-src 'self'`
 and `connect-src 'self'` allow it. A nonce-only `script-src` blocks it; relax the policy in
