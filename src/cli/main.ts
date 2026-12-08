@@ -16,6 +16,7 @@ import {
   watchApproved,
 } from './comments.ts';
 import { runInit } from './init.ts';
+import { announceUpdate } from './update-check.ts';
 
 /** The package's root: the nearest folder up from this file that holds package.json. */
 function packageRoot(): string {
@@ -140,6 +141,7 @@ async function start(args: string[], io: Io): Promise<number> {
     log: io.err,
   });
   io.out(banner(session, tunnel, target.url.origin));
+  void announceUpdate({ current: version(), env: process.env, log: io.err });
   for (const spec of values.proxy ?? []) {
     io.out(`Forwarding ${spec.split('=')[0]}/* -> ${spec.slice(spec.indexOf('=') + 1)}`);
   }

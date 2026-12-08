@@ -7,6 +7,11 @@
 
 Review a running web app together, while an AI coding agent makes the changes.
 
+> **New in 0.2:** one cursor per person across tabs, Shift+click to comment on several things at
+> once (even across pages), `#3` mentions, editing comments, and a **Go** button for the host that
+> the agent picks up with `live-review comments wait-go`. Done comments fold away.
+> [Release notes](https://github.com/mohab-kamle/live-review/releases/tag/v0.2.0)
+
 You run your dev server as usual and put `live-review` in front of it. Reviewers open a link on
 their own laptops and phones, see each other's cursors and highlights, and pin comments on
 elements. You, the host, approve the comments you want. Your AI agent (Claude Code, Codex, Cursor,
@@ -167,6 +172,9 @@ each edit scoped to its comment.
 - Comment text reaches your AI agent. The agent instructions treat it as untrusted, and only
   host-approved comments are worked, but review what your agent does as you would anyway.
 - `live-review` changes HTML only by adding one script tag; it does not alter your app's code.
+- Once a day at most, the CLI asks the npm registry for the latest `live-review` version and
+  prints one line if yours is older. It sends nothing else, never runs in CI, and
+  `LIVE_REVIEW_NO_UPDATE_CHECK=1` turns it off.
 
 ## FAQ
 
@@ -211,3 +219,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Licence
 
 [MIT](LICENSE)
+
