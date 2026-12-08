@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { parseTimeout, runCommentsCommand, waitForGo } from '../src/cli/comments.ts';
+import { parseTimeout, runCommentsCommand, waitForGo, watchApproved } from '../src/cli/comments.ts';
 import { addComment, readStore, writeStore } from '../src/server/store.ts';
 import { COMMENTS_FILE, type ReviewComment } from '../src/shared/protocol.ts';
 import { tempDir } from './helpers.ts';
@@ -145,5 +145,49 @@ describe('wait-go', () => {
     await waitForGo({ file, intervalMs: 10, timeoutMs: 1000 });
     const noted = readFileSync(join(directory.path, '.live-review', 'go-consumed.json'), 'utf8');
     expect(JSON.parse(noted)).toEqual({ at: '2030-01-01T10:42:00.000Z' });
+  });
+
+  it('marks the comments it hands over as being worked on', async () => {
+    const comments = seed();
+    go('2030-01-01T10:42:00.000Z', [comments[0]?.id ?? '']);
+    await waitForGo({ file, intervalMs: 10, timeoutMs: 1000 });
+    const stored = readStore(file).comments;
+    expect(stored[0]?.status).toBe('working');
+    expect(stored[1]?.status).toBe('approved');
+  });
+
+  it('leaves a comment the host has since skipped alone', async () => {
+    const comments = seed();
+    const store = readStore(file);
+    writeStore(file, {
+      comments: store.comments.map((comment) =>
+        comment.id === comments[0]?.id ? { ...comment, status: 'skipped' } : comment,
+      ),
+      go: { at: '2030-01-01T10:42:00.000Z', ids: [comments[0]?.id ?? ''] },
+    });
+    await waitForGo({ file, intervalMs: 10, timeoutMs: 1000 });
+    expect(readStore(file).comments[0]?.status).toBe('skipped');
+  });
+});
+
+describe('watch', () => {
+  it('marks the comments it hands to the agent as being worked on', async () => {
+    const comments = seed();
+    const lines: string[] = [];
+    const controller = new AbortController();
+    const watching = watchApproved({
+      file,
+      intervalMs: 10,
+      write: (line) => lines.push(line),
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    controller.abort();
+    await watching;
+    expect(lines.map((line) => JSON.parse(line).id)).toEqual(comments.map((comment) => comment.id));
+    expect(readStore(file).comments.map((comment) => comment.status)).toEqual([
+      'working',
+      'working',
+    ]);
   });
 });

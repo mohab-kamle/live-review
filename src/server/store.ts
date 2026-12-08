@@ -216,6 +216,37 @@ export function workComment(
   return { ok: true, comments: replace(comments, updated, now) };
 }
 
+/**
+ * Records when the comments a go names went out to the agent, so every page can say which
+ * comments have been sent and which are still waiting.
+ */
+export function stampSent(
+  comments: readonly ReviewComment[],
+  ids: readonly string[],
+  at: string,
+): ReviewComment[] {
+  const sent = new Set(ids);
+  return comments.map((comment) => (sent.has(comment.id) ? { ...comment, sentAt: at } : comment));
+}
+
+/**
+ * The agent has picked these comments up: the approved ones among them are being worked on from
+ * here. Anything else keeps the status it has, so a comment the host has since skipped is left alone.
+ */
+export function markWorking(
+  comments: readonly ReviewComment[],
+  ids: readonly string[],
+  now = new Date(),
+): ReviewComment[] {
+  const picked = new Set(ids);
+  const at = now.toISOString();
+  return comments.map((comment) =>
+    picked.has(comment.id) && comment.status === 'approved'
+      ? { ...comment, status: 'working' as const, updatedAt: at }
+      : comment,
+  );
+}
+
 /** The go the host sends: every approved comment, stamped with the moment it was sent. */
 export function makeGo(
   comments: readonly ReviewComment[],
@@ -257,6 +288,7 @@ function isStoredComment(value: unknown): value is ReviewComment {
     COMMENT_STATUSES.some((status) => status === c.status) &&
     (c.note === undefined || isString(c.note, LIMITS.note)) &&
     (c.editedAt === undefined || isString(c.editedAt)) &&
+    (c.sentAt === undefined || isString(c.sentAt)) &&
     isString(c.createdAt) &&
     isString(c.updatedAt)
   );

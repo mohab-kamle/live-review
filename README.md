@@ -7,6 +7,10 @@
 
 Review a running web app together, while an AI coding agent makes the changes.
 
+> **New in 0.4:** Go says what it sent and the dock follows the agent ("Waiting for the agent…",
+> "Agent working on N"); comments the agent has picked up show as *working*, sent comments fold
+> away, **Auto go** sends a go on its own after you approve, and the toolbar can be dragged.
+>
 > **New in 0.2:** one cursor per person across tabs, Shift+click to comment on several things at
 > once (even across pages), `#3` mentions, editing comments, and a **Go** button for the host that
 > the agent picks up with `live-review comments wait-go`. Done comments fold away.
@@ -53,6 +57,16 @@ Requires Node 18.17 or later on Windows, macOS or Linux.
   off.
 - **Any number of reviewers**, each with their own colour, shown in a presence list. Cap it with
   `--max-reviewers`.
+- **Go, with feedback.** The host presses **Go** to send the approved comments; the button says
+  *Sending…* and then *Sent N to the agent*, and the dock follows along with *Waiting for the
+  agent…* and *Agent working on N* until every sent comment is done or skipped. Comments the agent
+  has picked up show as *working* for everyone, and sent comments fold away so what is still to
+  send stands out.
+- **Auto go.** A host-only toggle: approving a comment sends a go on its own a moment later, so
+  several quick approvals go out together. Off by default, and remembered in this browser.
+- **A toolbar you can move.** Drag it by its handle, move it with the arrow keys, and double-click
+  the handle to put it back in its corner. It never leaves the viewport and remembers where you
+  left it.
 - **The agent works the queue** through a small CLI and a JSON file; nothing is tied to one AI tool.
 - Everything the overlay draws sits in a shadow DOM, so your app's CSS and the overlay never touch.
   The toolbar is keyboard accessible and can be minimised.

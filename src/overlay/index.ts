@@ -12,6 +12,8 @@ import {
 } from '../shared/protocol.ts';
 import { elementFor, selectorFor, snippetOf } from '../shared/selector.ts';
 import { type Addresses, nameFor, pageKey, pageUrl, parseAddresses, viewUrl } from './addresses.ts';
+import { createAutoGo } from './auto-go.ts';
+import { installDockDragging } from './dock.ts';
 import { fractionsWithin, pageKeyFor, scrollFraction, scrollTo } from './geometry.ts';
 import { CursorGlider } from './glide.ts';
 import {
@@ -49,6 +51,7 @@ const DEVICE_SHAPE = new RegExp(`^[A-Za-z0-9-]{8,${LIMITS.id}}$`);
 const TOKEN_KEY = 'live-review:host-token';
 const FOLLOW_KEY = 'live-review:follow';
 const MINIMISED_KEY = 'live-review:minimised';
+const AUTO_GO_KEY = 'live-review:auto-go';
 const CURSOR_INTERVAL_MS = 33;
 const VIEW_INTERVAL_MS = 150;
 const ROUTE_POLL_MS = 300;
@@ -61,6 +64,8 @@ const LONG_PRESS_MS = 550;
 const LONG_PRESS_SLOP_PX = 10;
 /** How long a comment pointed out by a mention stays marked in the panel. */
 const HIGHLIGHT_MS = 1500;
+/** How long the panel says how many comments the last go sent. */
+const GO_FEEDBACK_MS = 6000;
 
 /** The overlay's own script tag, which is where the server puts the addresses of the session. */
 function overlayScript(): Element | null {
@@ -216,7 +221,11 @@ class LiveReview {
     draft: '',
     editText: '',
     editCaret: 0,
+    autoGo: stored(() => localStorage, AUTO_GO_KEY) === 'on',
   };
+  /** Sends the go the host asked for, or the one auto go waited for. */
+  private readonly autoGo = createAutoGo(() => this.guard(() => this.sendGo()));
+  private goFeedbackTimer?: ReturnType<typeof setTimeout>;
   private name = stored(() => localStorage, NAME_KEY) ?? undefined;
   private lastHref = location.href;
   private followUntil = 0;
@@ -258,7 +267,17 @@ class LiveReview {
       if (this.state.minimised) this.setMode('idle');
       this.renderControls();
     },
-    decide: (id, decision: HostDecision) => this.send({ type: 'comment-decide', id, decision }),
+    decide: (id, decision: HostDecision) => {
+      this.send({ type: 'comment-decide', id, decision });
+      // Several quick approvals go out together: every one restarts the quiet period.
+      if (decision === 'approved' && this.state.autoGo && this.isHost) this.autoGo.arm();
+    },
+    toggleAutoGo: () => {
+      this.state.autoGo = !this.state.autoGo;
+      store(() => localStorage, AUTO_GO_KEY, this.state.autoGo ? 'on' : 'off');
+      if (!this.state.autoGo) this.autoGo.cancel();
+      this.renderControls();
+    },
     sendComment: (text) => {
       const body = text.trim().slice(0, LIMITS.text);
       const picks =
@@ -354,7 +373,7 @@ class LiveReview {
       if (target.origin === location.origin) navigateWithin(target);
       else location.assign(target.href);
     },
-    sendGo: () => this.send({ type: 'go' }),
+    sendGo: () => this.sendGo(),
     draft: (text) => {
       this.state.draft = text;
     },
@@ -396,6 +415,7 @@ class LiveReview {
     style.textContent = STYLES;
     for (const card of [this.notice, this.panel, this.composer, this.nameForm]) card.hidden = true;
     this.dock.append(this.notice, this.panel, this.composer, this.nameForm, this.bar);
+    installDockDragging(this.dock, () => localStorage);
     this.shadow.append(style, this.layer, this.cursorLayer, this.flashLayer, this.dock);
     document.documentElement.append(this.host);
     this.listen();
@@ -691,6 +711,31 @@ class LiveReview {
     this.renderControls();
   }
 
+  /** Sends a go for the approved comments that have not gone out yet, if there are any. */
+  private sendGo(): void {
+    const ready = this.state.comments.some(
+      (comment) => comment.status === 'approved' && comment.sentAt === undefined,
+    );
+    if (!ready || this.state.goSending) return;
+    this.state.goSending = true;
+    this.renderControls();
+    this.send({ type: 'go' });
+  }
+
+  /** Says what the last go did, and takes it off again after a moment. */
+  private showGoFeedback(text: string): void {
+    this.state.goFeedback = text;
+    clearTimeout(this.goFeedbackTimer);
+    this.goFeedbackTimer = setTimeout(
+      () =>
+        this.guard(() => {
+          this.state.goFeedback = undefined;
+          this.renderControls();
+        }),
+      GO_FEEDBACK_MS,
+    );
+  }
+
   private sendView(): void {
     const middle = document.elementFromPoint(innerWidth / 2, 1);
     const anchorElement = middle && middle !== this.host ? middle : null;
@@ -770,10 +815,14 @@ class LiveReview {
         return;
       case 'go-sent':
         this.state.go = message.go;
+        this.state.goSending = false;
+        this.showGoFeedback(`Sent ${message.go.ids.length} to the agent`);
         break;
       case 'refused':
+        // A go the server turned down is over: the button works again, and says why.
+        this.state.goSending = false;
         this.showNotice(message.reason);
-        return;
+        break;
     }
     this.renderControls();
   }

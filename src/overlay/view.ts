@@ -52,6 +52,12 @@ export interface OverlayState {
   openPage?: string;
   /** The last time the host told the agent to work. */
   go?: GoSignal;
+  /** True while a go the host asked for is on its way to the server. */
+  goSending?: boolean;
+  /** What the last go said once it went out, shown for a moment. */
+  goFeedback?: string;
+  /** True when the host wants every approval to send a go on its own. */
+  autoGo: boolean;
 }
 
 export interface OverlayActions {
@@ -82,6 +88,8 @@ export interface OverlayActions {
   openPage(page: string): void;
   /** Tells the agent to work on the approved comments. */
   sendGo(): void;
+  /** Turns the automatic go on and off. */
+  toggleAutoGo(): void;
   /** Keeps what is being typed in the composer. */
   draft(text: string): void;
 }
@@ -115,7 +123,10 @@ export const STYLES = `
   max-width: calc(100vw - 32px); pointer-events: none; }
 /* The dock box is as wide as its widest card; only the cards themselves take clicks. */
 .dock > * { pointer-events: auto; }
-.finished summary { cursor: pointer; padding: 8px 2px; color: var(--lr-muted, inherit); }
+.finished summary, .sent summary { cursor: pointer; padding: 8px 2px; color: var(--lr-muted, inherit); }
+.grip { cursor: grab; touch-action: none; user-select: none; padding: 6px 8px; min-height: 32px;
+  color: var(--lr-muted); font-size: 14px; line-height: 1; }
+.grip:active { cursor: grabbing; }
 .card { background: var(--lr-paper); border: 1px solid var(--lr-line); border-radius: 10px;
   box-shadow: 0 6px 24px rgba(20, 24, 31, 0.14); }
 .bar { display: flex; align-items: center; gap: 4px; padding: 6px; flex-wrap: wrap; }
@@ -147,6 +158,14 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .chip.approved, .chip.working { background: var(--lr-open-tint); color: var(--lr-open); }
 .chip.done { background: var(--lr-go-tint); color: var(--lr-go); }
 .chip.edited { background: var(--lr-mist); color: var(--lr-muted); }
+/* A sent comment says so in words; the dashed edge is the quiet second cue. */
+.chip.sent { border: 1px dashed currentColor; padding: 0 7px; }
+.go { display: inline-flex; align-items: center; gap: 6px; }
+.spinner { width: 12px; height: 12px; border-radius: 999px; border: 2px solid currentColor;
+  border-top-color: transparent; animation: lr-spin 800ms linear infinite; }
+@keyframes lr-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.go-status, .go-feedback { font-size: 12px; color: var(--lr-muted); padding: 0 6px 6px; }
 .mention { display: inline-block; padding: 0 4px; min-height: 0; font-size: 13px; border-radius: 4px;
   color: var(--lr-open); background: var(--lr-open-tint); border-color: transparent; }
 .actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
@@ -199,6 +218,22 @@ function button(label: string, onClick: () => void, props: Partial<Record<string
   const node = element('button', { type: 'button', ...props }, label);
   node.addEventListener('click', onClick);
   return node;
+}
+
+/** The handle the toolbar is dragged by. The dock listens for it, so it needs no listener here. */
+function grip(): HTMLElement {
+  return element(
+    'button',
+    {
+      type: 'button',
+      class: 'grip',
+      'data-drag-handle': '',
+      'data-focus': 'drag',
+      'aria-label': 'Move the toolbar',
+      title: 'Drag to move it. The arrow keys move it too, and a double-click puts it back.',
+    },
+    '⠿',
+  );
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -376,6 +411,7 @@ export function renderBar(bar: HTMLElement, state: OverlayState, actions: Overla
   });
   if (state.minimised) {
     bar.replaceChildren(
+      grip(),
       connection,
       button(`Review · ${openCount}`, actions.toggleMinimised, {
         'aria-expanded': 'false',
@@ -386,6 +422,7 @@ export function renderBar(bar: HTMLElement, state: OverlayState, actions: Overla
     return;
   }
   bar.replaceChildren(
+    grip(),
     connection,
     button('Point', () => actions.setMode(state.mode === 'point' ? 'idle' : 'point'), {
       'aria-pressed': pressed(state.mode === 'point'),
@@ -485,7 +522,7 @@ function editBox(comment: ReviewComment, context: PanelContext): HTMLElement {
 }
 
 function commentItem(comment: ReviewComment, context: PanelContext): HTMLElement {
-  const chip = element('span', { class: `chip ${comment.status}` }, STATUS_WORDS[comment.status]);
+  const chip = statusChip(comment);
   const here = comment.page === context.page;
   const where = here ? '' : ` · ${comment.page}`;
   const role = comment.role === 'host' ? ' (host)' : '';
@@ -547,6 +584,78 @@ function commentItem(comment: ReviewComment, context: PanelContext): HTMLElement
   return item;
 }
 
+/** What Go says when there is nothing it could send. */
+export const NOTHING_TO_SEND = 'There is nothing approved to send yet.';
+
+/** Statuses the agent has finished with; they fold away. */
+const FINISHED = new Set<ReviewComment['status']>(['done', 'skipped']);
+
+/** True once a comment has gone out to the agent in a go. */
+const isSent = (comment: ReviewComment) => comment.sentAt !== undefined;
+
+/**
+ * What a comment's status says in the list. A sent comment says so in words as well as in its
+ * dashed chip, so nobody has to tell the states apart by colour.
+ */
+export function statusChip(comment: ReviewComment): HTMLElement {
+  if (comment.status === 'working') {
+    return element('span', { class: 'chip working sent' }, 'Agent working');
+  }
+  if (comment.status === 'approved') {
+    return isSent(comment)
+      ? element('span', { class: 'chip approved sent' }, 'Sent to agent')
+      : element('span', { class: 'chip approved' }, 'Approved · not sent yet');
+  }
+  return element('span', { class: `chip ${comment.status}` }, STATUS_WORDS[comment.status]);
+}
+
+/** The approved comments that have not gone out to the agent yet. */
+function readyToSend(state: OverlayState): ReviewComment[] {
+  return state.comments.filter((comment) => comment.status === 'approved' && !isSent(comment));
+}
+
+/** What the dock says while the agent holds comments it has not finished; nothing once it has. */
+export function goStatusLine(state: OverlayState): HTMLElement | undefined {
+  const held = state.comments.filter((comment) => isSent(comment) && !FINISHED.has(comment.status));
+  if (held.length === 0) return undefined;
+  const working = held.filter((comment) => comment.status === 'working').length;
+  const text = working > 0 ? `Agent working on ${working}` : 'Waiting for the agent…';
+  return element('div', { class: 'go-status', role: 'status' }, text);
+}
+
+/** The Go button: what it says, and whether it can be pressed, follow the state of the queue. */
+function goButton(state: OverlayState, actions: OverlayActions): HTMLElement {
+  const ready = readyToSend(state).length;
+  const sending = state.goSending === true;
+  const node = element('button', {
+    type: 'button',
+    class: 'primary go',
+    'data-focus': 'go',
+    disabled: sending || ready === 0 ? '' : undefined,
+    title: sending
+      ? 'Sending the approved comments to the agent…'
+      : ready === 0
+        ? NOTHING_TO_SEND
+        : 'Tell the agent to work on the approved comments',
+  });
+  if (sending) {
+    node.append(element('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Sending…');
+  } else {
+    node.append(`Go (${ready} approved)`);
+  }
+  node.addEventListener('click', () => actions.sendGo());
+  return node;
+}
+
+/** The host's switch for sending a go on its own after each approval; reviewers never see it. */
+function autoGoToggle(state: OverlayState, actions: OverlayActions): HTMLElement {
+  return button('Auto go', actions.toggleAutoGo, {
+    'aria-pressed': String(state.autoGo),
+    'data-focus': 'auto-go',
+    title: 'Send a go on its own a moment after you approve a comment',
+  });
+}
+
 /** The comment list, this page's comments highlighted; the host's Approve and Skip on new ones. */
 export function renderPanel(
   panel: HTMLElement,
@@ -558,9 +667,10 @@ export function renderPanel(
   const isHost = state.me?.role === 'host';
   const byNumber = new Map(state.comments.map((comment) => [comment.number, comment]));
   const list = element('ol', { class: 'list' });
+  const sentList = element('ol', { class: 'list' });
   const finishedList = element('ol', { class: 'list' });
   for (const comment of state.comments) {
-    const into = FINISHED.has(comment.status) ? finishedList : list;
+    const into = FINISHED.has(comment.status) ? finishedList : isSent(comment) ? sentList : list;
     into.append(
       commentItem(comment, {
         isHost,
@@ -579,31 +689,53 @@ export function renderPanel(
     : 'No comments yet';
   const head: HTMLElement[] = [element('h2', {}, heading)];
   if (isHost) {
-    const approved = state.comments.filter((comment) => comment.status === 'approved').length;
     head.push(
       element(
         'div',
         { class: 'panel-head' },
-        button(`Go (${approved} approved)`, context.actions.sendGo, {
-          class: 'primary',
-          'data-focus': 'go',
-          disabled: approved === 0 ? '' : undefined,
-          title: 'Tell the agent to work on the approved comments',
-        }),
+        goButton(state, context.actions),
+        autoGoToggle(state, context.actions),
       ),
     );
   }
+  if (state.goFeedback) {
+    head.push(element('div', { class: 'go-feedback', role: 'status' }, state.goFeedback));
+  }
+  const status = goStatusLine(state);
+  if (status) head.push(status);
   if (state.go) {
     head.push(element('div', { class: 'note' }, `Sent to the agent at ${clockTime(state.go.at)}`));
   }
-  panel.replaceChildren(...head, list, ...finishedGroup(finishedList, state));
+  panel.replaceChildren(
+    ...head,
+    list,
+    ...sentGroup(sentList, state),
+    ...finishedGroup(finishedList, state),
+  );
 }
 
-/** Done and skipped comments: kept, but folded away so the open ones stand out. */
-const FINISHED = new Set<ReviewComment['status']>(['done', 'skipped']);
-
-/** Whether the folded group is open; kept here because every render rebuilds the panel. */
+/** Whether each folded group is open; kept here because every render rebuilds the panel. */
+let sentOpen = false;
 let finishedOpen = false;
+
+/** Sent comments the agent has not finished: folded away, so what is still to send stands out. */
+function sentGroup(sentList: HTMLElement, state: OverlayState): HTMLElement[] {
+  const count = sentList.childElementCount;
+  if (count === 0) return [];
+  const highlighted = state.comments.find((comment) => comment.id === state.highlight);
+  const open = sentOpen || (highlighted !== undefined && isSent(highlighted));
+  const group = element(
+    'details',
+    { class: 'sent' },
+    element('summary', {}, `Sent to agent (${count})`),
+    sentList,
+  ) as HTMLDetailsElement;
+  group.open = open;
+  group.addEventListener('toggle', () => {
+    sentOpen = group.open;
+  });
+  return [group];
+}
 
 function finishedGroup(finishedList: HTMLElement, state: OverlayState): HTMLElement[] {
   const count = finishedList.childElementCount;

@@ -7,9 +7,11 @@ import {
   addComment,
   editComment,
   makeGo,
+  markWorking,
   numberComments,
   readComments,
   readStore,
+  stampSent,
   writeComments,
   writeStore,
 } from '../src/server/store.ts';
@@ -258,5 +260,69 @@ describe('parseClientMessage, targets and the new messages', () => {
 
   it('accepts a go', () => {
     expect(parseClientMessage({ type: 'go' })).toEqual({ type: 'go' });
+  });
+});
+
+describe('stampSent', () => {
+  it('stamps only the ids the go named', () => {
+    const list = added();
+    const second = addComment(list, input, reviewer);
+    if (!second.ok) throw new Error(second.reason);
+    const stamped = stampSent(
+      second.comments,
+      [second.comments[1]?.id ?? ''],
+      '2030-01-01T00:00:00.000Z',
+    );
+    expect(stamped[0]?.sentAt).toBeUndefined();
+    expect(stamped[1]?.sentAt).toBe('2030-01-01T00:00:00.000Z');
+  });
+
+  it('reads a file that holds a sent moment', () => {
+    const file = fileIn();
+    const list = added();
+    writeStore(file, {
+      comments: stampSent(list, [list[0]?.id ?? ''], '2030-01-01T00:00:00.000Z'),
+    });
+    expect(readStore(file).comments[0]?.sentAt).toBe('2030-01-01T00:00:00.000Z');
+  });
+
+  it('refuses a sent moment that is not a string', () => {
+    const file = fileIn();
+    writeFileSync(
+      file,
+      JSON.stringify({ comments: [{ ...legacy('a', '2024-01-01T00:00:00.000Z'), sentAt: 7 }] }),
+    );
+    expect(() => readStore(file)).toThrow();
+  });
+});
+
+describe('markWorking', () => {
+  it('moves the approved comments it names to working', () => {
+    const list = added().map((comment) => ({ ...comment, status: 'approved' as const }));
+    const worked = markWorking(list, [list[0]?.id ?? ''], new Date('2030-01-01T00:00:00.000Z'));
+    expect(worked[0]).toMatchObject({ status: 'working', updatedAt: '2030-01-01T00:00:00.000Z' });
+  });
+
+  it('leaves a comment the go did not name alone', () => {
+    const list = added();
+    const second = addComment(list, input, reviewer);
+    if (!second.ok) throw new Error(second.reason);
+    const approved = second.comments.map((comment) => ({
+      ...comment,
+      status: 'approved' as const,
+    }));
+    const worked = markWorking(approved, [approved[0]?.id ?? '']);
+    expect(worked[1]?.status).toBe('approved');
+  });
+
+  it('leaves a comment the host has since skipped alone', () => {
+    const list = added().map((comment) => ({ ...comment, status: 'skipped' as const }));
+    expect(markWorking(list, [list[0]?.id ?? ''])[0]?.status).toBe('skipped');
+  });
+
+  it('keeps the moment the comment was sent', () => {
+    const approved = added().map((comment) => ({ ...comment, status: 'approved' as const }));
+    const list = stampSent(approved, [approved[0]?.id ?? ''], '2030-01-01T00:00:00.000Z');
+    expect(markWorking(list, [list[0]?.id ?? ''])[0]?.sentAt).toBe('2030-01-01T00:00:00.000Z');
   });
 });

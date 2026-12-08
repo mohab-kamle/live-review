@@ -8,6 +8,8 @@ import type {
 } from '../src/shared/protocol.ts';
 
 const TOKEN = 'host-secret';
+/** A moment long past, so a go sent now cannot share it. */
+const OLD = '2024-01-02T00:00:00.000Z';
 
 const commentMessage = {
   type: 'comment-add',
@@ -244,5 +246,49 @@ describe('Room, go', () => {
     host.say({ type: 'go' });
     expect(store().go?.ids).toEqual([second]);
     expect(first).not.toBe(second);
+  });
+});
+
+describe('Room, which comments were sent', () => {
+  it('stamps the comments the go named with the moment it went out', () => {
+    const { join, store } = setUp();
+    const host = join('Hana', TOKEN);
+    host.say(commentMessage);
+    host.say({ type: 'go' });
+    expect(store().comments[0]?.sentAt).toBe(store().go?.at);
+  });
+
+  it('leaves a comment the go did not name unstamped', () => {
+    const { join, store } = setUp();
+    const rae = join('Rae');
+    rae.say(commentMessage);
+    rae.say(commentMessage);
+    const [, second] = store().comments.map((comment) => comment.id);
+    const host = join('Hana', TOKEN);
+    host.say({ type: 'comment-decide', id: second, decision: 'approved' });
+    host.say({ type: 'go' });
+    expect(store().comments[0]?.sentAt).toBeUndefined();
+    expect(store().comments[1]?.sentAt).toBe(store().go?.at);
+  });
+
+  it('tells every page which comments went out', () => {
+    const { join } = setUp();
+    const host = join('Hana', TOKEN);
+    const rae = join('Rae');
+    host.say(commentMessage);
+    host.say({ type: 'go' });
+    for (const seat of [host, rae]) {
+      const last = seat.inbox.filter((message) => message.type === 'comments').at(-1);
+      expect(last?.type === 'comments' && last.comments[0]?.sentAt).toBeDefined();
+    }
+  });
+
+  it('stamps a comment again when a later go sends it', () => {
+    const sent = { ...legacy('a', '2024-01-01T00:00:00.000Z', 'approved'), sentAt: OLD };
+    const { join, store } = setUp([sent]);
+    const host = join('Hana', TOKEN);
+    host.say({ type: 'go' });
+    expect(store().comments[0]?.sentAt).toBe(store().go?.at);
+    expect(store().comments[0]?.sentAt).not.toBe(OLD);
   });
 });

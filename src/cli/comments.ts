@@ -3,7 +3,13 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { readStore, type WorkStatus, workComment, writeComments } from '../server/store.ts';
+import {
+  markWorking,
+  readStore,
+  type WorkStatus,
+  workComment,
+  writeComments,
+} from '../server/store.ts';
 import { firstWords, resolveMentions } from '../shared/mentions.ts';
 import { COMMENT_STATUSES, type CommentStatus, type ReviewComment } from '../shared/protocol.ts';
 
@@ -162,8 +168,11 @@ export function waitForGo(options: WaitGoOptions): Promise<CommandResult> {
         const fresh =
           go !== undefined && (consumed === undefined || Date.parse(go.at) > Date.parse(consumed));
         if (go && fresh) {
-          const byId = new Map(store.comments.map((comment) => [comment.id, comment]));
-          const label = mentionLabels(store.comments);
+          // Handing them over means the agent has them: every page shows them being worked on.
+          const comments = markWorking(store.comments, go.ids);
+          writeComments(options.file, comments);
+          const byId = new Map(comments.map((comment) => [comment.id, comment]));
+          const label = mentionLabels(comments);
           const picked = go.ids
             .map((id) => byId.get(id))
             .filter((comment): comment is ReviewComment => comment !== undefined);
@@ -229,9 +238,20 @@ export function watchApproved(options: WatchOptions): Promise<void> {
   return new Promise((done) => {
     const tick = () => {
       try {
-        const fresh = newlyApproved(readStore(options.file).comments, seen);
+        const stored = readStore(options.file).comments;
+        const fresh = newlyApproved(stored, seen);
         lastError = '';
-        for (const comment of fresh) write(JSON.stringify(comment));
+        if (fresh.length > 0) {
+          // The agent has them now, so they are being worked on; every page is told at once.
+          writeComments(
+            options.file,
+            markWorking(
+              stored,
+              fresh.map((comment) => comment.id),
+            ),
+          );
+          for (const comment of fresh) write(JSON.stringify(comment));
+        }
         if (options.once && fresh.length > 0) {
           stop();
           return;
