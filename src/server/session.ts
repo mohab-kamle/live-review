@@ -7,6 +7,7 @@ import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { COMMENTS_FILE, HOST_PARAM, type ServerMessage } from '../shared/protocol.ts';
+import { localAddresses } from './addresses.ts';
 import { createReviewServer, parseRouteSpec, type Route } from './proxy.ts';
 import { Room } from './room.ts';
 import { readStore, writeStore } from './store.ts';
@@ -14,13 +15,18 @@ import { reachableHost, type Target } from './target.ts';
 import { downloadCloudflared, findCloudflared, startTunnel, type Tunnel } from './tunnel.ts';
 
 export interface SessionOptions {
-  target: Target;
+  /** The dev server. Left out when --run starts it, and set afterwards with setTarget. */
+  target?: Target;
   overlayScript: string | Buffer;
   /** `/path=http://host:port` specs for extra local backends. */
   proxies?: readonly string[];
   /** The port to listen on; 0 picks a free one. */
   port?: number;
   tunnel?: boolean;
+  /** One public address per name; one unnamed address when there are none. */
+  names?: readonly string[];
+  /** Opens one tunnel to the proxy's port. A stand-in for tests. */
+  openTunnel?: (port: number, log: (line: string) => void) => Promise<Tunnel>;
   /** The address to listen on. Default 127.0.0.1 with a tunnel, 0.0.0.0 without. */
   bindHost?: string;
   maxReviewers?: number;
@@ -41,6 +47,10 @@ export interface Session {
   reviewerLink: string;
   localHostLink: string;
   lanLinks: string[];
+  /** Every address of this session by name; the one unnamed address is under ''. */
+  addresses: Record<string, string>;
+  /** Points the proxy at the dev server, once it is known. */
+  setTarget(target: Target): void;
   close(): Promise<void>;
 }
 
@@ -171,9 +181,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   readStore(commentsFile); // A broken file stops the start here, with its own message.
   const routes = await resolveRoutes(options.proxies ?? []);
   const room = openRoom(options, hostToken, commentsFile);
+  const names = [...(options.names ?? [])];
+  let target = options.target;
+  // Filled in once the tunnels are open; the proxy holds this same object and reads it per page.
+  const addresses: Record<string, string> = {};
+  // Only a session with names tells the page its addresses; one unnamed address injects as before.
+  const tagged = names.length > 0 ? addresses : {};
   const server = createReviewServer({
-    target: options.target,
+    target: () => target,
     routes,
+    addresses: tagged,
     overlayScript: options.overlayScript,
     onReviewUpgrade: (request, socket, head) =>
       room.sockets.handleUpgrade(request, socket, head, (ws) =>
@@ -186,16 +203,21 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const bindHost = options.bindHost ?? (useTunnel ? '127.0.0.1' : '0.0.0.0');
   const port = await listen(server, options.port ?? 0, bindHost);
 
-  let tunnel: Tunnel | undefined;
+  const tunnels: Tunnel[] = [];
   const close = async () => {
-    tunnel?.stop();
+    for (const tunnel of tunnels) tunnel.stop();
     room.close();
     server.closeAllConnections?.();
     await new Promise<void>((done) => server.close(() => done()));
   };
 
   try {
-    if (useTunnel) tunnel = await openTunnel(port, log);
+    if (useTunnel) {
+      const open = options.openTunnel ?? openTunnel;
+      // One tunnel per address, all in front of the same proxy port, opened together.
+      const wanted = names.length > 0 ? names.length : 1;
+      tunnels.push(...(await Promise.all(Array.from({ length: wanted }, () => open(port, log)))));
+    }
   } catch (error) {
     await close();
     throw error;
@@ -206,7 +228,16 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const local = `http://${localHost}:${port}`;
   const lanLinks =
     useTunnel || !everywhere ? [] : lanAddresses().map((ip) => `http://${ip}:${port}/`);
-  const publicUrl = tunnel?.url ?? lanLinks[0]?.replace(/\/$/, '') ?? local;
+  const publicUrl = tunnels[0]?.url ?? lanLinks[0]?.replace(/\/$/, '') ?? local;
+  if (names.length === 0) {
+    addresses[''] = publicUrl;
+  } else if (useTunnel) {
+    names.forEach((name, index) => {
+      addresses[name] = tunnels[index]?.url ?? local;
+    });
+  } else {
+    Object.assign(addresses, localAddresses(names, port));
+  }
   const withToken = (origin: string) => `${origin}/?${HOST_PARAM}=${hostToken}`;
   return {
     port,
@@ -217,6 +248,10 @@ export async function startSession(options: SessionOptions): Promise<Session> {
     reviewerLink: `${publicUrl}/`,
     localHostLink: withToken(local),
     lanLinks,
+    addresses,
+    setTarget: (next: Target) => {
+      target = next;
+    },
     close,
   };
 }

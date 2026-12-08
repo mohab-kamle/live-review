@@ -108,10 +108,15 @@ function parseView(input: Fields): ClientMessage | undefined {
   if (href === undefined || !isFields(input.scroll)) return undefined;
   const at = fraction(input.scroll.fraction);
   if (at === undefined) return undefined;
-  if (input.scroll.anchor === undefined) return { type: 'view', href, scroll: { fraction: at } };
+  const name = input.name === undefined ? undefined : text(input.name, 1, LIMITS.name);
+  if (input.name !== undefined && name === undefined) return undefined;
+  const named = name === undefined ? {} : { name };
+  if (input.scroll.anchor === undefined) {
+    return { type: 'view', href, scroll: { fraction: at }, ...named };
+  }
   const scrollAnchor = anchor(input.scroll.anchor);
   return scrollAnchor
-    ? { type: 'view', href, scroll: { anchor: scrollAnchor, fraction: at } }
+    ? { type: 'view', href, scroll: { anchor: scrollAnchor, fraction: at }, ...named }
     : undefined;
 }
 

@@ -23,8 +23,11 @@ export interface Route {
 }
 
 export interface ReviewServerOptions {
-  target: Target;
+  /** The dev server, or a function for it when it is only known once the server has started. */
+  target: Target | (() => Target | undefined);
   routes?: readonly Route[];
+  /** The {name: origin} map put on the overlay's script tag, for sessions with named addresses. */
+  addresses?: Record<string, string>;
   /** The overlay bundle the page loads. */
   overlayScript: string | Buffer;
   /** A WebSocket upgrade on the review socket's path. */
@@ -163,6 +166,7 @@ async function sendInjected(
   upstream: IncomingMessage,
   response: ServerResponse,
   headers: OutgoingHttpHeaders,
+  addresses: Record<string, string>,
 ): Promise<void> {
   const chunks: Buffer[] = [];
   for await (const chunk of upstream) chunks.push(chunk as Buffer);
@@ -175,7 +179,7 @@ async function sendInjected(
     response.end(raw);
     return;
   }
-  const body = Buffer.from(injectOverlay(decoded.toString('utf8')), 'utf8');
+  const body = Buffer.from(injectOverlay(decoded.toString('utf8'), addresses), 'utf8');
   const result = { ...headers };
   delete result['content-encoding'];
   delete result['transfer-encoding'];
@@ -205,14 +209,18 @@ interface Hop {
 function forward(
   request: IncomingMessage,
   response: ServerResponse,
-  hop: Hop & { inject: boolean; onError?: (message: string) => void },
+  hop: Hop & {
+    inject: boolean;
+    onError?: (message: string) => void;
+    addresses?: Record<string, string>;
+  },
 ): void {
   const headers = forwardedHeaders(request.headers, hop.target.url, isEncrypted(request), false);
   const upstreamRequest = openUpstream(hop.target, hop.path, request.method ?? 'GET', headers);
   upstreamRequest.on('response', (upstream) => {
     const returned = returnedHeaders(upstream.headers, hop.target.url);
     if (hop.inject && canInject(request, upstream)) {
-      sendInjected(upstream, response, returned).catch((error: Error) => {
+      sendInjected(upstream, response, returned, hop.addresses ?? {}).catch((error: Error) => {
         hop.onError?.(`injecting the overlay failed: ${error.message}`);
         response.destroy();
       });
@@ -273,11 +281,14 @@ function serveOverlay(request: IncomingMessage, response: ServerResponse, script
 
 export function createReviewServer(options: ReviewServerOptions): Server {
   const routes = options.routes ?? [];
-  const hopFor = (url: string): Hop & { inject: boolean } => {
+  const addresses = options.addresses ?? {};
+  const targetOf = (): Target | undefined =>
+    typeof options.target === 'function' ? options.target() : options.target;
+  const hopFor = (url: string, target: Target): Hop & { inject: boolean } => {
     const route = matchRoute(routes, url);
     return route
       ? { target: route.target, path: routedPath(route, url), inject: false }
-      : { target: options.target, path: url, inject: true };
+      : { target, path: url, inject: true };
   };
 
   const server = createServer((request, response) => {
@@ -292,7 +303,13 @@ export function createReviewServer(options: ReviewServerOptions): Server {
       response.end('Not found\n');
       return;
     }
-    forward(request, response, { ...hopFor(url), onError: options.onError });
+    const target = targetOf();
+    if (!target) {
+      response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end('live-review is waiting for the dev server to start.\n');
+      return;
+    }
+    forward(request, response, { ...hopFor(url, target), onError: options.onError, addresses });
   });
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -307,7 +324,12 @@ export function createReviewServer(options: ReviewServerOptions): Server {
       socket.destroy();
       return;
     }
-    forwardUpgrade(request, socket, head, hopFor(url));
+    const target = targetOf();
+    if (!target) {
+      socket.destroy();
+      return;
+    }
+    forwardUpgrade(request, socket, head, hopFor(url, target));
   });
 
   return server;

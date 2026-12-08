@@ -11,6 +11,7 @@ import {
   SOCKET_PATH,
 } from '../shared/protocol.ts';
 import { elementFor, selectorFor, snippetOf } from '../shared/selector.ts';
+import { type Addresses, nameFor, pageKey, pageUrl, parseAddresses, viewUrl } from './addresses.ts';
 import { fractionsWithin, pageKeyFor, scrollFraction, scrollTo } from './geometry.ts';
 import { CursorGlider } from './glide.ts';
 import {
@@ -60,6 +61,11 @@ const LONG_PRESS_MS = 550;
 const LONG_PRESS_SLOP_PX = 10;
 /** How long a comment pointed out by a mention stays marked in the panel. */
 const HIGHLIGHT_MS = 1500;
+
+/** The overlay's own script tag, which is where the server puts the addresses of the session. */
+function overlayScript(): Element | null {
+  return document.currentScript ?? document.querySelector('script[data-live-review]');
+}
 
 function stored(storage: () => Storage, key: string): string | null {
   try {
@@ -187,6 +193,11 @@ class LiveReview {
   });
   private readonly token = takeHostToken();
   private readonly device = deviceId();
+  /** Every address of this session, and the one this page is on. */
+  private readonly addresses: Addresses = parseAddresses(
+    overlayScript()?.getAttribute('data-addresses'),
+  );
+  private readonly addressName = nameFor(this.addresses, location.origin);
   private readonly tabTitle = new TabTitle(document);
   private readonly socket: ReviewSocket;
   private readonly state: OverlayState = {
@@ -338,9 +349,10 @@ class LiveReview {
     },
     openPage: (page) => {
       this.state.openPage = undefined;
-      const target = new URL(page, location.origin);
-      if (target.origin !== location.origin) return;
-      navigateWithin(target);
+      const target = pageUrl(page, this.addresses, location.origin);
+      if (!target) return;
+      if (target.origin === location.origin) navigateWithin(target);
+      else location.assign(target.href);
     },
     sendGo: () => this.send({ type: 'go' }),
     draft: (text) => {
@@ -393,7 +405,7 @@ class LiveReview {
   }
 
   private get page(): string {
-    return pageKeyFor(new URL(location.href));
+    return pageKey(pageKeyFor(new URL(location.href)), this.addressName, this.addresses.names);
   }
 
   private get isHost(): boolean {
@@ -694,6 +706,7 @@ class LiveReview {
       type: 'view',
       href: `${url.pathname}${url.search}`.slice(0, LIMITS.page),
       scroll: { anchor, fraction: scrollFraction() },
+      ...(this.addressName !== undefined && { name: this.addressName }),
     });
   }
 
@@ -709,8 +722,14 @@ class LiveReview {
   }
 
   private followView(view: Extract<ServerMessage, { type: 'view' }>): void {
-    const target = new URL(view.href, location.origin);
-    if (target.origin !== location.origin) return;
+    const target = viewUrl(view.href, view.name, this.addresses, location.origin);
+    if (!target) return;
+    if (target.origin !== location.origin) {
+      // The host is on another address of this session: go there, on the page they are on.
+      location.assign(target.href);
+      this.followUntil = Date.now() + FOLLOW_SETTLE_MS;
+      return;
+    }
     const here = new URL(location.href);
     if (target.pathname + target.search !== here.pathname + here.search) {
       navigateWithin(target);
