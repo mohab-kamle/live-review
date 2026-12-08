@@ -30,7 +30,9 @@ code and marks them done. Your dev server's hot reload updates everyone's page.
 npx live-review
 ```
 
-Open the HOST link it prints, send the REVIEWER link to someone, and move your mouse.
+Open the HOST link it prints and move your mouse. To see a second cursor, open the REVIEWER link in
+another browser or on your phone: one browser is one person, so two tabs of the same browser are
+still just you. When you have someone to review with, send them the reviewer link instead.
 
 ## Quickstart
 
