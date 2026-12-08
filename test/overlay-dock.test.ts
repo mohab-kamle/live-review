@@ -7,6 +7,7 @@ import {
   DOCK_KEY,
   DOCK_MARGIN_PX,
   DOCK_STEP_PX,
+  dockLayout,
   installDockDragging,
   readDockPoint,
 } from '../src/overlay/dock.ts';
@@ -24,14 +25,22 @@ beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { value: VIEW.width, configurable: true });
   Object.defineProperty(window, 'innerHeight', { value: VIEW.height, configurable: true });
   dock = document.createElement('div');
+  const bar = document.createElement('div');
   handle = document.createElement('button');
   handle.setAttribute('data-drag-handle', '');
-  dock.append(handle);
+  bar.append(handle);
+  dock.append(document.createElement('section'), bar);
   document.body.replaceChildren(dock);
-  // jsdom lays nothing out, so the dock reports the box its own style asks for.
-  dock.getBoundingClientRect = () => {
-    const left = Number.parseFloat(dock.style.left || '0');
-    const top = Number.parseFloat(dock.style.top || '0');
+  // jsdom lays nothing out, so the bar reports the box the dock's pinning asks for.
+  const along = (near: string, far: string, space: number, extent: number) =>
+    near && near !== 'auto'
+      ? Number.parseFloat(near)
+      : far && far !== 'auto'
+        ? space - Number.parseFloat(far) - extent
+        : 0;
+  bar.getBoundingClientRect = () => {
+    const left = along(dock.style.left, dock.style.right, window.innerWidth, SIZE.width);
+    const top = along(dock.style.top, dock.style.bottom, window.innerHeight, SIZE.height);
     return {
       left,
       top,
@@ -98,8 +107,8 @@ describe('dragging the dock', () => {
     installed();
     at(handle, 'pointerdown', 100, 100);
     at(window, 'pointermove', 5000, 5000);
-    expect(dock.style.left).toBe(`${VIEW.width - SIZE.width - DOCK_MARGIN_PX}px`);
-    expect(dock.style.top).toBe(`${VIEW.height - SIZE.height - DOCK_MARGIN_PX}px`);
+    expect(dock.style.right).toBe(`${DOCK_MARGIN_PX}px`);
+    expect(dock.style.bottom).toBe(`${DOCK_MARGIN_PX}px`);
   });
 
   it('ignores a press that is not on the handle', () => {
@@ -135,12 +144,41 @@ describe('dragging the dock', () => {
     Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true });
     Object.defineProperty(window, 'innerHeight', { value: 300, configurable: true });
     window.dispatchEvent(new Event('resize'));
-    expect(dock.style.left).toBe(`${400 - SIZE.width - DOCK_MARGIN_PX}px`);
-    expect(dock.style.top).toBe(`${300 - SIZE.height - DOCK_MARGIN_PX}px`);
+    expect(dock.style.right).toBe(`${DOCK_MARGIN_PX}px`);
+    expect(dock.style.bottom).toBe(`${DOCK_MARGIN_PX}px`);
     expect(readDockPoint(() => storage)).toEqual({
       left: 400 - SIZE.width - DOCK_MARGIN_PX,
       top: 300 - SIZE.height - DOCK_MARGIN_PX,
     });
+  });
+});
+
+describe('where the cards open', () => {
+  it('opens them below and to the right of a bar in the top left', () => {
+    expect(dockLayout({ left: 20, top: 30 }, SIZE, VIEW)).toEqual({
+      left: '20px',
+      right: 'auto',
+      top: '30px',
+      bottom: 'auto',
+      alignItems: 'flex-start',
+      flexDirection: 'column-reverse',
+    });
+  });
+
+  it('opens them above and to the left of a bar in the bottom right, pinned to those edges', () => {
+    expect(dockLayout({ left: 580, top: 480 }, SIZE, VIEW)).toEqual({
+      left: 'auto',
+      right: '20px',
+      top: 'auto',
+      bottom: '20px',
+      alignItems: 'flex-end',
+      flexDirection: 'column',
+    });
+  });
+
+  it('opens them above a bar dragged to the bottom left, so the bar does not move', () => {
+    const layout = dockLayout({ left: 40, top: 500 }, SIZE, VIEW);
+    expect([layout.left, layout.bottom, layout.flexDirection]).toEqual(['40px', '0px', 'column']);
   });
 });
 

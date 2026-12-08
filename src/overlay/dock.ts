@@ -73,16 +73,52 @@ export function forgetDockPoint(storage: () => Storage): void {
   }
 }
 
-/** Puts the dock at a point, or back in its default corner when there is none. */
-export function placeDock(dock: HTMLElement, point: DockPoint | undefined): void {
-  if (!point) {
-    for (const side of ['left', 'top', 'right', 'bottom']) dock.style.removeProperty(side);
+/**
+ * How the dock is pinned for a bar at a point: to the nearer side, so the cards open next to the
+ * bar and grow away from the edge it sits by, and the bar itself never moves when they open.
+ */
+export interface DockLayout {
+  left: string;
+  right: string;
+  top: string;
+  bottom: string;
+  alignItems: 'flex-start' | 'flex-end';
+  flexDirection: 'column' | 'column-reverse';
+}
+
+export function dockLayout(point: DockPoint, bar: Box, view: Box): DockLayout {
+  const onLeft = point.left + bar.width / 2 <= view.width / 2;
+  const onTop = point.top + bar.height / 2 < view.height / 2;
+  return {
+    left: onLeft ? `${point.left}px` : 'auto',
+    right: onLeft ? 'auto' : `${view.width - point.left - bar.width}px`,
+    top: onTop ? `${point.top}px` : 'auto',
+    bottom: onTop ? 'auto' : `${view.height - point.top - bar.height}px`,
+    alignItems: onLeft ? 'flex-start' : 'flex-end',
+    // The cards sit before the bar: near the top they read below it, so they open downwards.
+    flexDirection: onTop ? 'column-reverse' : 'column',
+  };
+}
+
+const LAYOUT_PROPERTIES = ['left', 'right', 'top', 'bottom', 'align-items', 'flex-direction'];
+
+/** Puts the dock's bar at a point, or the dock back in its default corner when there is none. */
+export function placeDock(
+  dock: HTMLElement,
+  point: DockPoint | undefined,
+  sizes?: { bar: Box; view: Box },
+): void {
+  if (!point || !sizes) {
+    for (const property of LAYOUT_PROPERTIES) dock.style.removeProperty(property);
     return;
   }
-  dock.style.left = `${point.left}px`;
-  dock.style.top = `${point.top}px`;
-  dock.style.right = 'auto';
-  dock.style.bottom = 'auto';
+  const layout = dockLayout(point, sizes.bar, sizes.view);
+  dock.style.left = layout.left;
+  dock.style.right = layout.right;
+  dock.style.top = layout.top;
+  dock.style.bottom = layout.bottom;
+  dock.style.alignItems = layout.alignItems;
+  dock.style.flexDirection = layout.flexDirection;
 }
 
 /** The handle an event happened on, when it happened on one. */
@@ -98,11 +134,13 @@ function handleOf(event: Event): HTMLElement | undefined {
  */
 export function installDockDragging(dock: HTMLElement, storage: () => Storage): void {
   const view = (): Box => ({ width: window.innerWidth, height: window.innerHeight });
-  const box = (): DOMRect => dock.getBoundingClientRect();
+  // The bar is what the person drags and what stays put; the cards open beside it.
+  const bar = (): Element => dock.lastElementChild ?? dock;
+  const box = (): DOMRect => bar().getBoundingClientRect();
   const place = (point: DockPoint): DockPoint => {
     const { width, height } = box();
     const clamped = clampPoint(point, { width, height }, view());
-    placeDock(dock, clamped);
+    placeDock(dock, clamped, { bar: { width, height }, view: view() });
     return clamped;
   };
 
