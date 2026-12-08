@@ -2,10 +2,25 @@
 // socket message here; nothing reaches another page or the comment file without passing
 // parseClientMessage, the page's rate limit and, for decisions, the host check.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { ClientMessage, Person, ReviewComment, ServerMessage } from '../shared/protocol.ts';
+import type {
+  ClientMessage,
+  CommentStore,
+  GoSignal,
+  Person,
+  ReviewComment,
+  Role,
+  ServerMessage,
+} from '../shared/protocol.ts';
 import { parseClientMessage } from './parse-message.ts';
 import { RateLimiter } from './rate-limit.ts';
-import { addComment, decideComment, type Outcome } from './store.ts';
+import {
+  addComment,
+  decideComment,
+  editComment,
+  makeGo,
+  numberComments,
+  type Outcome,
+} from './store.ts';
 
 /** Cursor and outline colours. Each reads on white and on near-black. */
 export const COLOURS = [
@@ -24,8 +39,8 @@ export const COLOURS = [
 ] as const;
 
 export interface CommentFile {
-  read(): ReviewComment[];
-  write(comments: readonly ReviewComment[]): void;
+  read(): CommentStore;
+  write(store: CommentStore): void;
 }
 
 export interface RoomOptions {
@@ -44,6 +59,16 @@ interface Seat {
   member: Member;
   limiter: RateLimiter;
   person?: Person;
+  /** The page this tab last said it was looking at, and when it said so. */
+  page?: string;
+  focusedAt: number;
+}
+
+/** What the room remembers about a browser, so its tabs are one person and not several. */
+interface Device {
+  id: string;
+  colour: string;
+  host: boolean;
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -56,30 +81,61 @@ export function isHostToken(candidate: string | undefined, hostToken: string): b
 
 export class Room {
   private readonly seats = new Map<object, Seat>();
+  private readonly devices = new Map<string, Device>();
   private readonly options: RoomOptions;
   private comments: ReviewComment[];
+  private go?: GoSignal;
   private joined = 0;
+  /** Rises with every focus, so the tab that focused last is the one that says where they are. */
+  private focusClock = 0;
 
   constructor(options: RoomOptions) {
     this.options = options;
-    this.comments = options.file.read();
+    const stored = options.file.read();
+    // Comments from before numbers existed are numbered by age here, and saved once.
+    const numbered = numberComments(stored.comments);
+    this.comments = numbered.comments;
+    this.go = stored.go;
+    if (numbered.changed) options.file.write({ ...stored, comments: this.comments });
   }
 
+  /** Every person here once, whichever of their tabs speaks for them last. */
   get people(): Person[] {
-    return [...this.seats.values()].flatMap((seat) => (seat.person ? [seat.person] : []));
+    const byPerson = new Map<string, { person: Person; focusedAt: number }>();
+    for (const seat of this.seats.values()) {
+      const person = seat.person;
+      if (!person) continue;
+      const seen = byPerson.get(person.id);
+      if (seen && seen.focusedAt >= seat.focusedAt) continue;
+      const page = seat.page;
+      byPerson.set(person.id, {
+        person: page === undefined ? { ...person } : { ...person, page },
+        focusedAt: seat.focusedAt,
+      });
+    }
+    return [...byPerson.values()].map((entry) => entry.person);
   }
 
   join(key: object, member: Member): void {
-    this.seats.set(key, { member, limiter: new RateLimiter() });
+    this.seats.set(key, { member, limiter: new RateLimiter(), focusedAt: 0 });
   }
 
   leave(key: object): void {
     const seat = this.seats.get(key);
     this.seats.delete(key);
-    if (!seat?.person) return;
-    this.options.broadcast({ type: 'cursor', from: seat.person.id, anchor: null });
-    this.options.broadcast({ type: 'point', from: seat.person.id, target: null });
+    const person = seat?.person;
+    if (!person) return;
+    // Their other tabs are still open: the person stays, and so does whatever they were pointing at.
+    if (!this.hasOtherSeat(person.id)) {
+      this.options.broadcast({ type: 'cursor', from: person.id, anchor: null });
+      this.options.broadcast({ type: 'point', from: person.id, target: null });
+    }
     this.broadcastPresence();
+  }
+
+  private hasOtherSeat(id: string): boolean {
+    for (const seat of this.seats.values()) if (seat.person?.id === id) return true;
+    return false;
   }
 
   receive(key: object, raw: unknown): void {
@@ -96,18 +152,47 @@ export class Room {
   /** The file changed outside the server, such as the agent's CLI moving a comment along. */
   reloadComments(): void {
     const latest = this.options.file.read();
-    if (JSON.stringify(latest) === JSON.stringify(this.comments)) return;
-    this.comments = latest;
-    this.options.broadcast({ type: 'comments', comments: this.comments });
+    const numbered = numberComments(latest.comments);
+    const same =
+      JSON.stringify(numbered.comments) === JSON.stringify(this.comments) &&
+      JSON.stringify(latest.go) === JSON.stringify(this.go);
+    if (same) return;
+    this.comments = numbered.comments;
+    this.go = latest.go;
+    if (numbered.changed) {
+      this.options.file.write(
+        latest.go ? { comments: this.comments, go: latest.go } : { comments: this.comments },
+      );
+    }
+    this.sendComments();
+  }
+
+  /**
+   * Each page gets its own copy of the list: `mine` on the comments that person wrote, and never
+   * anyone's author id, which is the server's alone.
+   */
+  private sendComments(): void {
+    for (const seat of this.seats.values()) {
+      const person = seat.person;
+      if (!person) continue;
+      seat.member.send({
+        type: 'comments',
+        comments: this.comments.map(({ authorId, ...rest }) =>
+          authorId !== undefined && authorId === person.id ? { ...rest, mine: true } : rest,
+        ),
+      });
+    }
   }
 
   private isFull(seat: Seat): boolean {
     const { maxReviewers } = this.options;
     if (maxReviewers === undefined) return false;
-    const reviewers = [...this.seats.values()].filter(
-      (other) => other !== seat && other.person?.role === 'reviewer',
-    );
-    return reviewers.length >= maxReviewers;
+    const reviewers = new Set<string>();
+    for (const other of this.seats.values()) {
+      if (other === seat || other.person?.role !== 'reviewer') continue;
+      reviewers.add(other.person.id);
+    }
+    return reviewers.size >= maxReviewers;
   }
 
   /** The first colour nobody here wears, or the next in turn when all are worn. */
@@ -118,8 +203,11 @@ export class Room {
   }
 
   private greet(seat: Seat, hello: Extract<ClientMessage, { type: 'hello' }>): void {
-    const role = isHostToken(hello.token, this.options.hostToken) ? 'host' : 'reviewer';
-    if (role === 'reviewer' && !seat.person && this.isFull(seat)) {
+    const known = hello.device ? this.devices.get(hello.device) : undefined;
+    const role: Role =
+      isHostToken(hello.token, this.options.hostToken) || known?.host ? 'host' : 'reviewer';
+    // A tab of someone already here is not a new reviewer, so the cap never turns it away.
+    if (role === 'reviewer' && !seat.person && !known && this.isFull(seat)) {
       seat.member.send({
         type: 'refused',
         reason: 'This review is full. Ask the host for a seat.',
@@ -127,11 +215,24 @@ export class Room {
       return;
     }
     this.joined += 1;
-    const colour = seat.person?.colour ?? this.pickColour();
-    seat.person = { id: seat.person?.id ?? randomUUID(), name: hello.name, role, colour };
+    const id = known?.id ?? seat.person?.id ?? randomUUID();
+    const colour = known?.colour ?? seat.person?.colour ?? this.pickColour();
+    seat.person = { id, name: hello.name, role, colour };
+    if (hello.device) this.devices.set(hello.device, { id, colour, host: role === 'host' });
     seat.member.send({ type: 'welcome', you: seat.person });
-    seat.member.send({ type: 'comments', comments: this.comments });
+    if (role === 'host') this.promoteOtherTabs(seat, seat.person);
+    this.sendComments();
     this.broadcastPresence();
+  }
+
+  /** Tabs this person opened before proving they host become host tabs too, at once. */
+  private promoteOtherTabs(proven: Seat, host: Person): void {
+    for (const other of this.seats.values()) {
+      if (other === proven || other.person?.id !== host.id || other.person.role === 'host')
+        continue;
+      other.person = { ...other.person, role: 'host' };
+      other.member.send({ type: 'welcome', you: other.person });
+    }
   }
 
   private act(seat: Seat, person: Person, message: ClientMessage): void {
@@ -141,6 +242,12 @@ export class Room {
         return;
       case 'cursor-leave':
         this.options.broadcast({ type: 'cursor', from: person.id, anchor: null });
+        return;
+      case 'focus':
+        this.focusClock += 1;
+        seat.page = message.page;
+        seat.focusedAt = this.focusClock;
+        this.broadcastPresence();
         return;
       case 'point':
         this.options.broadcast({
@@ -157,10 +264,39 @@ export class Room {
         this.options.broadcast({ ...message, from: person.id });
         return;
       case 'comment-add': {
-        const { page, selector, snippet, text } = message;
+        const { page, selector, snippet, text, targets } = message;
         this.save(seat, (comments) =>
-          addComment(comments, { page, selector, snippet, text }, person),
+          addComment(
+            comments,
+            { page, selector, snippet, text, ...(targets && { targets }) },
+            { name: person.name, role: person.role, id: person.id },
+          ),
         );
+        return;
+      }
+      case 'comment-edit':
+        this.save(seat, (comments) =>
+          editComment(comments, {
+            id: message.id,
+            text: message.text,
+            personId: person.id,
+            role: person.role,
+          }),
+        );
+        return;
+      case 'go': {
+        const stored = this.options.file.read();
+        const made = makeGo(stored.comments, person.role);
+        if (!made.ok) {
+          seat.member.send({ type: 'refused', reason: made.reason });
+          return;
+        }
+        const comments = numberComments(stored.comments).comments;
+        this.comments = comments;
+        this.go = made.go;
+        this.options.file.write({ comments, go: made.go });
+        this.sendComments();
+        this.options.broadcast({ type: 'go-sent', go: made.go });
         return;
       }
       case 'comment-decide':
@@ -179,14 +315,18 @@ export class Room {
 
   /** Applies the change to the file as it is now, so a status the CLI just wrote is never lost. */
   private save(seat: Seat, change: (comments: ReviewComment[]) => Outcome): void {
-    const outcome = change(this.options.file.read());
+    const stored = this.options.file.read();
+    const outcome = change(stored.comments);
     if (!outcome.ok) {
       seat.member.send({ type: 'refused', reason: outcome.reason });
       return;
     }
     this.comments = outcome.comments;
-    this.options.file.write(this.comments);
-    this.options.broadcast({ type: 'comments', comments: this.comments });
+    this.go = stored.go;
+    this.options.file.write(
+      stored.go ? { comments: this.comments, go: stored.go } : { comments: this.comments },
+    );
+    this.sendComments();
   }
 
   private broadcastPresence(): void {

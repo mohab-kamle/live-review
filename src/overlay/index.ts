@@ -13,7 +13,17 @@ import {
 import { elementFor, selectorFor, snippetOf } from '../shared/selector.ts';
 import { fractionsWithin, pageKeyFor, scrollFraction, scrollTo } from './geometry.ts';
 import { CursorGlider } from './glide.ts';
+import {
+  clearSelection,
+  type Pick,
+  readSelection,
+  removePick,
+  SELECTION_KEY,
+  togglePick,
+  writeSelection,
+} from './selection.ts';
 import { ReviewSocket } from './socket.ts';
+import { TabTitle } from './title.ts';
 import {
   cursorTargets,
   element,
@@ -33,6 +43,8 @@ import {
 
 const HOST_TAG = 'live-review-overlay';
 const NAME_KEY = 'live-review:name';
+const DEVICE_KEY = 'live-review:device';
+const DEVICE_SHAPE = new RegExp(`^[A-Za-z0-9-]{8,${LIMITS.id}}$`);
 const TOKEN_KEY = 'live-review:host-token';
 const FOLLOW_KEY = 'live-review:follow';
 const MINIMISED_KEY = 'live-review:minimised';
@@ -46,6 +58,8 @@ const FOLLOW_SETTLE_MS = 2000;
 const LONG_PRESS_MS = 550;
 /** How far a finger may drift during a long press before it counts as a scroll. */
 const LONG_PRESS_SLOP_PX = 10;
+/** How long a comment pointed out by a mention stays marked in the panel. */
+const HIGHLIGHT_MS = 1500;
 
 function stored(storage: () => Storage, key: string): string | null {
   try {
@@ -61,6 +75,28 @@ function store(storage: () => Storage, key: string, value: string): void {
   } catch {
     // Private browsing can refuse storage; the session still works, it just asks again.
   }
+}
+
+function newDeviceId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    // Not every origin has randomUUID; 128 random bits in hex do the same job.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+}
+
+/**
+ * This browser's id, made once and kept, so every tab and every reconnect is the same person to
+ * everyone else. It is only ever sent to the review server, which never passes it on.
+ */
+function deviceId(): string {
+  const kept = stored(() => localStorage, DEVICE_KEY);
+  if (kept && DEVICE_SHAPE.test(kept)) return kept;
+  const made = newDeviceId();
+  store(() => localStorage, DEVICE_KEY, made);
+  return made;
 }
 
 /** The host token from the link, kept for this tab and taken out of the address bar. */
@@ -150,6 +186,8 @@ class LiveReview {
     'aria-label': 'Live review',
   });
   private readonly token = takeHostToken();
+  private readonly device = deviceId();
+  private readonly tabTitle = new TabTitle(document);
   private readonly socket: ReviewSocket;
   private readonly state: OverlayState = {
     people: [],
@@ -162,6 +200,11 @@ class LiveReview {
     minimised: stored(() => localStorage, MINIMISED_KEY) === 'on',
     touch: false,
     connected: false,
+    picks: readSelection(() => localStorage),
+    addMore: false,
+    draft: '',
+    editText: '',
+    editCaret: 0,
   };
   private name = stored(() => localStorage, NAME_KEY) ?? undefined;
   private lastHref = location.href;
@@ -172,9 +215,13 @@ class LiveReview {
   private press?: { timer: ReturnType<typeof setTimeout>; x: number; y: number };
   /** Set after a long press opened a comment, so the click that follows does not act. */
   private swallowClick = false;
-  /** The target the composer was last drawn for, so a redraw never wipes what is being typed. */
-  private drawnComposing?: Target;
+  /** The timer that takes the mark off a comment that was pointed out by a mention. */
+  private highlightTimer?: ReturnType<typeof setTimeout>;
   private readonly redraw = perFrame(() => this.guard(() => this.renderMarks()));
+  /** Says which page this tab is looking at, as often as a cursor moves at most. */
+  private readonly sayFocus = throttle(CURSOR_INTERVAL_MS, () =>
+    this.guard(() => this.send({ type: 'focus', page: this.page })),
+  );
 
   private readonly actions: OverlayActions = {
     join: (name) => {
@@ -202,16 +249,102 @@ class LiveReview {
     },
     decide: (id, decision: HostDecision) => this.send({ type: 'comment-decide', id, decision }),
     sendComment: (text) => {
-      const target = this.state.composing;
-      if (!target) return;
-      this.send({ type: 'comment-add', ...target, text: text.trim().slice(0, LIMITS.text) });
+      const body = text.trim().slice(0, LIMITS.text);
+      const picks =
+        this.state.picks.length > 0
+          ? [...this.state.picks]
+          : this.state.composing
+            ? [this.state.composing]
+            : [];
+      const first = picks[0];
+      if (!body || !first) return;
+      this.send({
+        type: 'comment-add',
+        page: first.page,
+        selector: first.selector,
+        snippet: first.snippet,
+        text: body,
+        ...(picks.length > 0 && { targets: picks }),
+      });
       this.state.composing = undefined;
+      this.state.draft = '';
+      this.state.addMore = false;
+      this.setPicks([]);
       this.state.panelOpen = true;
       this.setMode('idle');
     },
     cancelComment: () => {
       this.state.composing = undefined;
+      this.state.draft = '';
+      this.state.addMore = false;
+      this.setPicks([]);
       this.setMode('idle');
+    },
+    dropPick: (pick) => {
+      const picks = removePick(this.state.picks, pick);
+      this.setPicks(picks);
+      this.state.composing = picks[0];
+      if (picks.length === 0) {
+        this.state.draft = '';
+        this.state.addMore = false;
+        this.setMode('idle');
+        return;
+      }
+      this.renderControls();
+    },
+    toggleAddMore: () => {
+      this.state.addMore = !this.state.addMore;
+      this.renderControls();
+    },
+    startEdit: (id) => {
+      const comment = this.state.comments.find((each) => each.id === id);
+      if (!comment) return;
+      this.state.editing = id;
+      this.state.editText = comment.text;
+      this.state.editCaret = comment.text.length;
+      this.renderControls();
+    },
+    // Kept in the state and not redrawn, so typing never loses the caret.
+    editText: (_id, text, caret) => {
+      this.state.editText = text;
+      this.state.editCaret = caret;
+    },
+    saveEdit: (id, text) => {
+      const body = text.trim().slice(0, LIMITS.text);
+      if (!body) return;
+      this.send({ type: 'comment-edit', id, text: body });
+      this.closeEdit();
+    },
+    cancelEdit: () => this.closeEdit(),
+    openMention: (number) => {
+      const comment = this.state.comments.find((each) => each.number === number);
+      if (!comment) return;
+      this.state.panelOpen = true;
+      this.state.minimised = false;
+      this.state.highlight = comment.id;
+      this.state.openPage = comment.page === this.page ? undefined : comment.id;
+      this.renderControls();
+      const item = this.shadow.querySelector(`[data-comment="${CSS.escape(comment.id)}"]`);
+      item?.scrollIntoView({ block: 'nearest' });
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = setTimeout(
+        () =>
+          this.guard(() => {
+            this.state.highlight = undefined;
+            this.renderControls();
+          }),
+        HIGHLIGHT_MS,
+      );
+    },
+    openPage: (page) => {
+      this.state.openPage = undefined;
+      const target = new URL(page, location.origin);
+      if (target.origin !== location.origin) return;
+      navigateWithin(target);
+    },
+    sendGo: () => this.send({ type: 'go' }),
+    draft: (text) => {
+      this.state.draft = text;
     },
     showComment: (id) => {
       const comment = this.state.comments.find((each) => each.id === id);
@@ -282,7 +415,12 @@ class LiveReview {
 
   private sayHello(): void {
     if (!this.name) return;
-    this.socket.send({ type: 'hello', name: this.name, token: this.token });
+    this.socket.send({
+      type: 'hello',
+      name: this.name,
+      token: this.token,
+      device: this.device,
+    });
   }
 
   private listen(): void {
@@ -327,7 +465,20 @@ class LiveReview {
     document.documentElement.addEventListener('pointerleave', () =>
       this.send({ type: 'cursor-leave' }),
     );
+    // A tab that comes forward says where it is; one that goes back takes its cursor with it.
+    document.addEventListener('visibilitychange', () =>
+      this.guard(() => {
+        if (document.visibilityState === 'visible') this.sayFocus();
+        else this.leaveCursor();
+      }),
+    );
+    window.addEventListener('focus', () => this.guard(() => this.sayFocus()));
     window.addEventListener('click', (event) => this.guard(() => this.onClick(event)), true);
+    // Another tab of this origin changed the selection: draw the picks that are on this page.
+    window.addEventListener('storage', (event) => {
+      if (event.key !== null && event.key !== SELECTION_KEY) return;
+      this.guard(() => this.onSelectionChanged());
+    });
     window.addEventListener('keydown', (event) => this.guard(() => this.onKey(event)), true);
     const sendView = throttle(VIEW_INTERVAL_MS, () => this.guard(() => this.sendView()));
     window.addEventListener(
@@ -395,10 +546,51 @@ class LiveReview {
     };
   }
 
-  private compose(target: Element): void {
+  /**
+   * Puts an element into the comment being written. A plain pick starts a new selection; adding
+   * (Shift+click, or a tap while "+ add" is on) toggles that element in the shared selection.
+   */
+  private compose(target: Element, add = false): void {
+    const pick = this.targetFor(target);
+    const picks = add ? togglePick(this.state.picks, pick) : [pick];
+    this.setPicks(picks);
     this.state.mode = 'comment';
-    this.state.composing = this.targetFor(target);
+    this.state.composing = picks[0];
     this.state.minimised = false;
+    this.renderControls();
+  }
+
+  /** Keeps the selection in this browser, so every tab of this origin draws the same picks. */
+  private setPicks(picks: Pick[]): void {
+    this.state.picks = picks;
+    if (picks.length === 0) clearSelection(() => localStorage);
+    else writeSelection(() => localStorage, picks);
+  }
+
+  /** Another tab changed the selection: draw what is on this page, and follow it in the composer. */
+  private onSelectionChanged(): void {
+    this.state.picks = readSelection(() => localStorage);
+    // A tab that is not writing a comment only redraws the outlines; one that is follows along.
+    const writing = this.state.mode === 'comment' || this.state.composing !== undefined;
+    if (!writing) {
+      this.renderControls();
+      return;
+    }
+    if (this.state.picks.length === 0) {
+      this.state.composing = undefined;
+      this.state.draft = '';
+      this.state.addMore = false;
+      this.setMode('idle');
+      return;
+    }
+    this.state.composing = this.state.picks[0];
+    this.renderControls();
+  }
+
+  private closeEdit(): void {
+    this.state.editing = undefined;
+    this.state.editText = '';
+    this.state.editCaret = 0;
     this.renderControls();
   }
 
@@ -432,10 +624,10 @@ class LiveReview {
   }
 
   /** Acts on a picked element in the current mode. True when the event was used. */
-  private pick(target: Element, altKey: boolean): boolean {
+  private pick(target: Element, altKey: boolean, shiftKey = false): boolean {
     const pointing = this.state.mode === 'point' || (this.state.mode === 'idle' && altKey);
     if (this.state.mode === 'comment') {
-      this.compose(target);
+      this.compose(target, shiftKey || this.state.addMore);
       return true;
     }
     if (!pointing) return false;
@@ -457,8 +649,8 @@ class LiveReview {
       event.stopPropagation();
       return;
     }
-    if (!this.state.me || this.state.composing) return;
-    if (this.pick(target, event.altKey)) {
+    if (!this.state.me) return;
+    if (this.pick(target, event.altKey, event.shiftKey)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -470,7 +662,7 @@ class LiveReview {
       return;
     }
     // Keyboard users pick the element that has focus.
-    if (event.key !== 'Enter' || this.state.mode === 'idle' || this.state.composing) return;
+    if (event.key !== 'Enter' || this.state.mode === 'idle') return;
     if (event.composedPath().includes(this.host)) return;
     const focused = document.activeElement;
     if (!focused || focused === document.body) return;
@@ -509,6 +701,8 @@ class LiveReview {
     if (location.href !== this.lastHref) {
       this.lastHref = location.href;
       if (this.isHost) this.sendView();
+      this.sayFocus();
+      this.countHere();
       this.renderControls();
     }
     if (this.lastView && Date.now() < this.followUntil) scrollTo(this.lastView.scroll, this.page);
@@ -529,10 +723,12 @@ class LiveReview {
     switch (message.type) {
       case 'welcome':
         this.state.me = message.you;
+        this.sayFocus();
         break;
       case 'presence':
         this.state.people = message.people;
         this.dropLeavers();
+        this.countHere();
         break;
       case 'comments':
         this.state.comments = message.comments;
@@ -553,11 +749,20 @@ class LiveReview {
         this.lastView = message;
         if (!this.isHost && this.state.follow) this.followView(message);
         return;
+      case 'go-sent':
+        this.state.go = message.go;
+        break;
       case 'refused':
         this.showNotice(message.reason);
         return;
     }
     this.renderControls();
+  }
+
+  /** Puts in the tab title how many people are on this page, this tab included. */
+  private countHere(): void {
+    const page = this.page;
+    this.tabTitle.set(this.state.people.filter((person) => person.page === page).length);
   }
 
   private dropLeavers(): void {
@@ -604,10 +809,9 @@ class LiveReview {
     this.bar.hidden = false;
     renderBar(this.bar, this.state, this.actions);
     renderPanel(this.panel, this.state, { page: this.page, actions: this.actions });
-    if (this.state.composing !== this.drawnComposing) {
-      this.drawnComposing = this.state.composing;
-      renderComposer(this.composer, this.state, this.actions);
-    }
+    // The composer keeps its own parts, so a redraw refreshes the picks and the suggestions
+    // without touching what is being typed.
+    renderComposer(this.composer, this.state, this.actions);
     this.renderMarks();
     if (focused) {
       this.shadow.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();

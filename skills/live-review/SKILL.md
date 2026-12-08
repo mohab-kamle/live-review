@@ -28,7 +28,15 @@ Run every command from the project root, the directory the session was started i
 
 ## The loop
 
+During a session, run `npx live-review comments wait-go` in the background and keep working on
+other things. It blocks until the host presses **Go**, prints the comments the host sent (in the
+same shape as `comments list --status approved`), notes them as consumed and exits 0; it exits 2 if
+nothing arrives before `--timeout` (default 30 minutes). When it returns: work those comments, mark
+each one done or skipped, then run `wait-go` again. Because it remembers the last go it consumed,
+it never hands you the same batch twice.
+
 1. Get approved work:
+   - `npx live-review comments wait-go` (the session loop above), or
    - `npx live-review comments list --status approved --json` prints a JSON array, or
    - `npx live-review watch --once` blocks until at least one comment is approved, prints one JSON
      line per comment, and exits. (`npx live-review watch` without `--once` keeps running and prints
@@ -38,7 +46,12 @@ Run every command from the project root, the directory the session was started i
    - `page`: the URL path it was made on, such as `/pricing`;
    - `selector`: a CSS selector for the element, built from ids, `data-testid`, `aria-label` or
      `name` when the element has one, otherwise an `nth-of-type` path;
-   - `snippet`: the element's visible text when the comment was made.
+   - `snippet`: the element's visible text when the comment was made;
+   - `targets`: every element the comment is about when it points at more than one, possibly on
+     other pages. `page`, `selector` and `snippet` repeat the first of them;
+   - `number`: the comment's `#n`. A `#n` in a comment's text points at comment n; `list` spells
+     such a mention out for you as `#3 (→ "Make the hero…")`, so you can see which comment it
+     refers to.
 
    Search the source for the snippet text, the test id or label in the selector, and the route for
    the page. Prefer a distinctive snippet phrase as the search key.

@@ -1,6 +1,6 @@
 {
   "name": "live-review",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Review a running dev server together: shared cursors, pinned comments, host approval, and a CLI any AI coding agent can work the comments from.",
   "license": "MIT",
   "type": "module",

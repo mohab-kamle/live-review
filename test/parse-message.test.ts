@@ -93,6 +93,38 @@ describe('parseClientMessage, more shapes', () => {
     expect(parseClientMessage({ type: 'cursor', anchor })).toBeUndefined();
   });
 
+  it('accepts a device id on hello', () => {
+    expect(parseClientMessage({ type: 'hello', name: 'Rae', device: 'a1b2c3d4-e5f6' })).toEqual({
+      type: 'hello',
+      name: 'Rae',
+      device: 'a1b2c3d4-e5f6',
+    });
+  });
+
+  it('keeps the hello and forgets a device id that does not look like one', () => {
+    for (const device of [
+      'short',
+      'a'.repeat(LIMITS.id + 1),
+      'has spaces in it',
+      'has_underscores',
+      42,
+      null,
+    ]) {
+      expect(parseClientMessage({ type: 'hello', name: 'Rae', device })).toEqual({
+        type: 'hello',
+        name: 'Rae',
+      });
+    }
+  });
+
+  it('accepts a focus message, and rejects one without a page', () => {
+    expect(parseClientMessage({ type: 'focus', page: '/pricing' })).toEqual({
+      type: 'focus',
+      page: '/pricing',
+    });
+    expect(parseClientMessage({ type: 'focus' })).toBeUndefined();
+  });
+
   it('rejects an array', () => {
     expect(parseClientMessage([{ type: 'point-clear' }])).toBeUndefined();
   });
