@@ -112,7 +112,9 @@ export const STYLES = `
 .flash { position: fixed; border: 3px solid var(--lr-focus); border-radius: 6px; }
 .dock { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex;
   flex-direction: column; align-items: flex-end; gap: 8px; color: var(--lr-ink); font-size: 14px;
-  max-width: calc(100vw - 32px); }
+  max-width: calc(100vw - 32px); pointer-events: none; }
+/* The dock box is as wide as its widest card; only the cards themselves take clicks. */
+.dock > * { pointer-events: auto; }
 .card { background: var(--lr-paper); border: 1px solid var(--lr-line); border-radius: 10px;
   box-shadow: 0 6px 24px rgba(20, 24, 31, 0.14); }
 .bar { display: flex; align-items: center; gap: 4px; padding: 6px; flex-wrap: wrap; }
