@@ -54,12 +54,29 @@ function complete<T extends Fields>(message: T): boolean {
   return Object.values(message).every((value) => value !== undefined);
 }
 
+const DEVICE_CHARS = /^[A-Za-z0-9-]+$/;
+
+/**
+ * The browser id a page claims, or undefined. A device that does not look like one is treated as
+ * no device at all: the hello still goes through, it just makes a new person.
+ */
+function device(value: unknown): string | undefined {
+  const id = text(value, 8, LIMITS.id);
+  return id !== undefined && DEVICE_CHARS.test(id) ? id : undefined;
+}
+
 function parseHello(input: Fields): ClientMessage | undefined {
   const name = text(input.name, 1, LIMITS.name, true);
   if (name === undefined) return undefined;
-  if (input.token === undefined) return { type: 'hello', name };
-  const token = text(input.token, 0, LIMITS.token);
-  return token === undefined ? undefined : { type: 'hello', name, token };
+  const token = input.token === undefined ? undefined : text(input.token, 0, LIMITS.token);
+  if (input.token !== undefined && token === undefined) return undefined;
+  const claimed = device(input.device);
+  return {
+    type: 'hello',
+    name,
+    ...(token !== undefined && { token }),
+    ...(claimed !== undefined && { device: claimed }),
+  };
 }
 
 function parseView(input: Fields): ClientMessage | undefined {
@@ -84,6 +101,10 @@ function parseFields(input: Fields): ClientMessage | undefined {
     }
     case 'cursor-leave':
       return { type: 'cursor-leave' };
+    case 'focus': {
+      const at = page(input.page);
+      return at ? { type: 'focus', page: at } : undefined;
+    }
     case 'point': {
       const message = {
         type: 'point' as const,

@@ -13,6 +13,7 @@ const MINUTE = 60 * SECOND;
 export const ALLOWANCES: Record<ClientMessageType, Allowance> = {
   hello: { count: 10, windowMs: MINUTE },
   cursor: { count: 60, windowMs: SECOND },
+  focus: { count: 60, windowMs: SECOND },
   'cursor-leave': { count: 20, windowMs: SECOND },
   point: { count: 10, windowMs: SECOND },
   'point-clear': { count: 10, windowMs: SECOND },

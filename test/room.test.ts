@@ -14,11 +14,11 @@ function setUp(stored: ReviewComment[] = [], maxReviewers?: number) {
     file: { read: () => file, write: (comments) => (file = [...comments]) },
     broadcast: (message) => broadcasts.push(message),
   });
-  const join = (name: string, token?: string) => {
+  const join = (name: string, token?: string, device?: string) => {
     const key = {};
     const inbox: ServerMessage[] = [];
     room.join(key, { send: (message) => inbox.push(message) });
-    room.receive(key, { type: 'hello', name, token });
+    room.receive(key, { type: 'hello', name, token, device });
     return { key, inbox, say: (message: unknown) => room.receive(key, message) };
   };
   return { room, broadcasts, join, comments: () => file };
@@ -197,6 +197,97 @@ describe('Room', () => {
     const rae = join('Rae');
     rae.say({ type: 'hello', name: 'Rae' });
     expect(rae.inbox.filter((message) => message.type === 'welcome')).toHaveLength(2);
+  });
+
+  it('counts two tabs of one browser as one person, in one colour', () => {
+    const { join, room } = setUp();
+    const first = join('Rae', undefined, 'device-aaaa');
+    const second = join('Rae', undefined, 'device-aaaa');
+    expect(room.people).toHaveLength(1);
+    expect(welcomed(second.inbox).id).toBe(welcomed(first.inbox).id);
+    expect(welcomed(second.inbox).colour).toBe(welcomed(first.inbox).colour);
+  });
+
+  it('keeps the same person when a browser comes back after every tab closed', () => {
+    const { join, room } = setUp();
+    const first = join('Rae', undefined, 'device-aaaa');
+    const { id, colour } = welcomed(first.inbox);
+    room.leave(first.key);
+    const again = join('Rae', undefined, 'device-aaaa');
+    expect(welcomed(again.inbox)).toMatchObject({ id, colour });
+  });
+
+  it('keeps a host host in their other tab, which never held the token', () => {
+    const { join, room } = setUp();
+    join('Hana', TOKEN, 'device-host');
+    const other = join('Hana', undefined, 'device-host');
+    expect(welcomed(other.inbox).role).toBe('host');
+    expect(room.people).toHaveLength(1);
+  });
+
+  it('keeps the person and their cursor when one of their tabs closes', () => {
+    const { join, room, broadcasts } = setUp();
+    const first = join('Rae', undefined, 'device-aaaa');
+    join('Rae', undefined, 'device-aaaa');
+    first.say({ type: 'cursor', anchor: { page: '/', selector: 'h1', x: 0, y: 0 } });
+    broadcasts.length = 0;
+    room.leave(first.key);
+    expect(broadcasts.some((message) => message.type === 'cursor')).toBe(false);
+    expect(broadcasts.some((message) => message.type === 'point')).toBe(false);
+    expect(room.people).toHaveLength(1);
+    const presence = broadcasts.filter((message) => message.type === 'presence').at(-1);
+    expect(presence).toEqual({
+      type: 'presence',
+      people: [expect.objectContaining({ id: welcomed(first.inbox).id })],
+    });
+  });
+
+  it('clears the person and their cursor when their last tab closes', () => {
+    const { join, room, broadcasts } = setUp();
+    const first = join('Rae', undefined, 'device-aaaa');
+    const second = join('Rae', undefined, 'device-aaaa');
+    room.leave(first.key);
+    broadcasts.length = 0;
+    room.leave(second.key);
+    expect(broadcasts.some((message) => message.type === 'cursor' && message.anchor === null)).toBe(
+      true,
+    );
+    expect(broadcasts.filter((message) => message.type === 'presence').at(-1)).toEqual({
+      type: 'presence',
+      people: [],
+    });
+  });
+
+  it('never refuses a second tab of a reviewer who is already seated', () => {
+    const { join } = setUp([], 1);
+    join('Rae', undefined, 'device-aaaa');
+    const second = join('Rae', undefined, 'device-aaaa');
+    expect(second.inbox.some((message) => message.type === 'welcome')).toBe(true);
+    const stranger = join('Other', undefined, 'device-bbbb');
+    expect(stranger.inbox.some((message) => message.type === 'welcome')).toBe(false);
+    expect(stranger.inbox.some((message) => message.type === 'refused')).toBe(true);
+  });
+
+  it('never sends a device id to any page', () => {
+    const { join, room, broadcasts } = setUp();
+    const tab = join('Rae', undefined, 'device-secret-value');
+    tab.say({ type: 'focus', page: '/' });
+    tab.say({ type: 'point', page: '/', selector: 'h1', snippet: '' });
+    room.leave(tab.key);
+    const seen = JSON.stringify([...broadcasts, ...tab.inbox, room.people]);
+    expect(seen).not.toContain('device-secret-value');
+  });
+
+  it('shows the page of the tab that focused last', () => {
+    const { join, room } = setUp();
+    const first = join('Rae', undefined, 'device-aaaa');
+    const second = join('Rae', undefined, 'device-aaaa');
+    first.say({ type: 'focus', page: '/one' });
+    second.say({ type: 'focus', page: '/two' });
+    expect(room.people).toHaveLength(1);
+    expect(room.people[0]?.page).toBe('/two');
+    first.say({ type: 'focus', page: '/three' });
+    expect(room.people[0]?.page).toBe('/three');
   });
 
   it('shares one reviewer comment with every page, and only the host can approve it', () => {

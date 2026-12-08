@@ -236,11 +236,24 @@ function initials(name: string): string {
     .toUpperCase();
 }
 
+/** The last stretch of a path, short enough to sit in a badge's tooltip. */
+function shortPath(page: string | undefined): string {
+  if (!page) return '';
+  const parts = page.split('/').filter(Boolean);
+  return `/${parts.slice(-2).join('/')}`.slice(0, 30);
+}
+
 function peopleList(state: OverlayState): HTMLElement {
   const list = element('div', { class: 'people', role: 'list', 'aria-label': 'Who is here' });
+  const seen = new Set<string>();
   for (const person of state.people) {
+    // One badge per person, however many tabs of theirs are open.
+    if (seen.has(person.id)) continue;
+    seen.add(person.id);
     const you = person.id === state.me?.id ? ', you' : '';
-    const label = `${person.name}${person.role === 'host' ? ' (host)' : ''}${you}`;
+    const role = person.role === 'host' ? ' (host)' : '';
+    const where = person.page ? ` · ${shortPath(person.page)}` : '';
+    const label = `${person.name}${role}${you}${where}`;
     const dot = element('span', {
       class: 'dot',
       role: 'listitem',

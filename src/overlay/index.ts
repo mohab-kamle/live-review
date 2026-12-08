@@ -14,6 +14,7 @@ import { elementFor, selectorFor, snippetOf } from '../shared/selector.ts';
 import { fractionsWithin, pageKeyFor, scrollFraction, scrollTo } from './geometry.ts';
 import { CursorGlider } from './glide.ts';
 import { ReviewSocket } from './socket.ts';
+import { TabTitle } from './title.ts';
 import {
   cursorTargets,
   element,
@@ -33,6 +34,8 @@ import {
 
 const HOST_TAG = 'live-review-overlay';
 const NAME_KEY = 'live-review:name';
+const DEVICE_KEY = 'live-review:device';
+const DEVICE_SHAPE = new RegExp(`^[A-Za-z0-9-]{8,${LIMITS.id}}$`);
 const TOKEN_KEY = 'live-review:host-token';
 const FOLLOW_KEY = 'live-review:follow';
 const MINIMISED_KEY = 'live-review:minimised';
@@ -61,6 +64,28 @@ function store(storage: () => Storage, key: string, value: string): void {
   } catch {
     // Private browsing can refuse storage; the session still works, it just asks again.
   }
+}
+
+function newDeviceId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    // Not every origin has randomUUID; 128 random bits in hex do the same job.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+}
+
+/**
+ * This browser's id, made once and kept, so every tab and every reconnect is the same person to
+ * everyone else. It is only ever sent to the review server, which never passes it on.
+ */
+function deviceId(): string {
+  const kept = stored(() => localStorage, DEVICE_KEY);
+  if (kept && DEVICE_SHAPE.test(kept)) return kept;
+  const made = newDeviceId();
+  store(() => localStorage, DEVICE_KEY, made);
+  return made;
 }
 
 /** The host token from the link, kept for this tab and taken out of the address bar. */
@@ -150,6 +175,8 @@ class LiveReview {
     'aria-label': 'Live review',
   });
   private readonly token = takeHostToken();
+  private readonly device = deviceId();
+  private readonly tabTitle = new TabTitle(document);
   private readonly socket: ReviewSocket;
   private readonly state: OverlayState = {
     people: [],
@@ -175,6 +202,10 @@ class LiveReview {
   /** The target the composer was last drawn for, so a redraw never wipes what is being typed. */
   private drawnComposing?: Target;
   private readonly redraw = perFrame(() => this.guard(() => this.renderMarks()));
+  /** Says which page this tab is looking at, as often as a cursor moves at most. */
+  private readonly sayFocus = throttle(CURSOR_INTERVAL_MS, () =>
+    this.guard(() => this.send({ type: 'focus', page: this.page })),
+  );
 
   private readonly actions: OverlayActions = {
     join: (name) => {
@@ -282,7 +313,12 @@ class LiveReview {
 
   private sayHello(): void {
     if (!this.name) return;
-    this.socket.send({ type: 'hello', name: this.name, token: this.token });
+    this.socket.send({
+      type: 'hello',
+      name: this.name,
+      token: this.token,
+      device: this.device,
+    });
   }
 
   private listen(): void {
@@ -327,6 +363,14 @@ class LiveReview {
     document.documentElement.addEventListener('pointerleave', () =>
       this.send({ type: 'cursor-leave' }),
     );
+    // A tab that comes forward says where it is; one that goes back takes its cursor with it.
+    document.addEventListener('visibilitychange', () =>
+      this.guard(() => {
+        if (document.visibilityState === 'visible') this.sayFocus();
+        else this.leaveCursor();
+      }),
+    );
+    window.addEventListener('focus', () => this.guard(() => this.sayFocus()));
     window.addEventListener('click', (event) => this.guard(() => this.onClick(event)), true);
     window.addEventListener('keydown', (event) => this.guard(() => this.onKey(event)), true);
     const sendView = throttle(VIEW_INTERVAL_MS, () => this.guard(() => this.sendView()));
@@ -509,6 +553,8 @@ class LiveReview {
     if (location.href !== this.lastHref) {
       this.lastHref = location.href;
       if (this.isHost) this.sendView();
+      this.sayFocus();
+      this.countHere();
       this.renderControls();
     }
     if (this.lastView && Date.now() < this.followUntil) scrollTo(this.lastView.scroll, this.page);
@@ -529,10 +575,12 @@ class LiveReview {
     switch (message.type) {
       case 'welcome':
         this.state.me = message.you;
+        this.sayFocus();
         break;
       case 'presence':
         this.state.people = message.people;
         this.dropLeavers();
+        this.countHere();
         break;
       case 'comments':
         this.state.comments = message.comments;
@@ -558,6 +606,12 @@ class LiveReview {
         return;
     }
     this.renderControls();
+  }
+
+  /** Puts in the tab title how many people are on this page, this tab included. */
+  private countHere(): void {
+    const page = this.page;
+    this.tabTitle.set(this.state.people.filter((person) => person.page === page).length);
   }
 
   private dropLeavers(): void {

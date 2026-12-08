@@ -60,12 +60,15 @@ export interface Person {
   name: string;
   role: Role;
   colour: string;
+  /** The page this person's most recently focused tab is on, when they have said. */
+  page?: string;
 }
 
 /** What a page sends. The server checks every field (see server/parse-message.ts). */
 export type ClientMessage =
-  | { type: 'hello'; name: string; token?: string }
+  | { type: 'hello'; name: string; token?: string; device?: string }
   | { type: 'cursor'; anchor: Anchor }
+  | { type: 'focus'; page: string }
   | { type: 'cursor-leave' }
   | { type: 'point'; page: string; selector: string; snippet: string }
   | { type: 'point-clear' }
