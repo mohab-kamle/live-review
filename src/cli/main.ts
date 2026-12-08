@@ -58,7 +58,8 @@ For the AI agent (run in the same directory as the session):
   live-review watch [--once]     One JSON line per comment the host approves.
 
 Set a project up for AI agents (skill, AGENTS.md, .gitignore):
-  live-review init
+  live-review init [--agent <names>]   Writes the files for the agents this project uses.
+                                       --agent claude,gemini adds ones it did not find; all does every one.
 
 Comments are kept in ${COMMENTS_FILE} in the current directory.`;
 
@@ -255,10 +256,12 @@ async function waitGo(args: string[], io: Io): Promise<number> {
   return result.code;
 }
 
-function init(io: Io): number {
+function init(args: string[], io: Io): number {
+  const { values } = parseArgs({ args, options: { agent: { type: 'string' } } });
   const skill = readFileSync(fromRoot('skills', 'live-review', 'SKILL.md'), 'utf8');
   const snippet = readFileSync(fromRoot('agents', 'AGENTS.snippet.md'), 'utf8');
-  for (const line of runInit(io.cwd, { skill, snippet })) io.out(`- ${line}`);
+  const agents = values.agent === undefined ? [] : values.agent.split(',');
+  for (const line of runInit(io.cwd, { skill, snippet }, { agents })) io.out(`- ${line}`);
   io.out('Done. Start a session with: npx live-review');
   return 0;
 }
@@ -291,7 +294,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
       case 'watch':
         return await watch(rest, io);
       case 'init':
-        return init(io);
+        return init(rest, io);
       case 'start':
         return await start(rest, io);
       default:

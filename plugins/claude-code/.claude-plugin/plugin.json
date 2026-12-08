@@ -1,0 +1,20 @@
+{
+  "name": "live-review",
+  "displayName": "Live Review",
+  "version": "0.4.0",
+  "description": "Work the comments reviewers pin on your running app: list the ones the host approved, make the change, and mark them done.",
+  "author": {
+    "name": "Mohab Kamle",
+    "url": "https://github.com/mohab-kamle"
+  },
+  "homepage": "https://github.com/mohab-kamle/live-review",
+  "repository": "https://github.com/mohab-kamle/live-review",
+  "license": "MIT",
+  "icon": "./assets/icon.png",
+  "keywords": ["live-review", "review", "dev-server", "comments"],
+  "documentationUrl": "https://github.com/mohab-kamle/live-review#readme",
+  "supportUrl": "https://github.com/mohab-kamle/live-review/issues",
+  "network": {
+    "hosts": ["registry.npmjs.org"]
+  }
+}

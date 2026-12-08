@@ -1,0 +1,15 @@
+{
+  "name": "live-review",
+  "description": "Plugins from the live-review project",
+  "owner": {
+    "name": "Mohab Kamle",
+    "url": "https://github.com/mohab-kamle"
+  },
+  "plugins": [
+    {
+      "name": "live-review",
+      "source": "./plugins/claude-code",
+      "description": "Work the host-approved comments from a running live-review session"
+    }
+  ]
+}

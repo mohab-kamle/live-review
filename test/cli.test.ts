@@ -195,29 +195,26 @@ describe('watch', () => {
 describe('init', () => {
   const sources = { skill: '---\nname: live-review\n---\nskill', snippet: '## Live review\nrules' };
 
-  it('sets up .gitignore, the skill and AGENTS.md', () => {
+  it('sets up .gitignore, the portable skill and AGENTS.md', () => {
     const lines = runInit(directory.path, sources);
-    expect(lines).toHaveLength(3);
     expect(readFileSync(join(directory.path, '.gitignore'), 'utf8')).toBe('.live-review/\n');
-    expect(readFileSync(join(directory.path, '.claude/skills/live-review/SKILL.md'), 'utf8')).toBe(
+    expect(readFileSync(join(directory.path, '.agents/skills/live-review/SKILL.md'), 'utf8')).toBe(
       sources.skill,
     );
     expect(readFileSync(join(directory.path, 'AGENTS.md'), 'utf8')).toContain('## Live review');
+    expect(lines.join('\n')).toContain('.agents/skills/live-review/SKILL.md');
   });
 
   it('changes nothing the second time', () => {
     writeFileSync(join(directory.path, '.gitignore'), 'node_modules\n');
     writeFileSync(join(directory.path, 'AGENTS.md'), '# Rules\n\nBe kind.\n');
     runInit(directory.path, sources);
-    const before = ['.gitignore', 'AGENTS.md'].map((name) =>
-      readFileSync(join(directory.path, name), 'utf8'),
-    );
+    const files = ['.gitignore', 'AGENTS.md', '.agents/skills/live-review/SKILL.md'];
+    const before = files.map((name) => readFileSync(join(directory.path, name), 'utf8'));
     const lines = runInit(directory.path, sources);
-    const after = ['.gitignore', 'AGENTS.md'].map((name) =>
-      readFileSync(join(directory.path, name), 'utf8'),
-    );
+    const after = files.map((name) => readFileSync(join(directory.path, name), 'utf8'));
     expect(after).toEqual(before);
-    expect(lines.every((line) => /already|up to date/.test(line))).toBe(true);
+    expect(lines.filter((line) => /Wrote|Created|Added|Updated/.test(line))).toEqual([]);
     expect(after[1]?.startsWith('# Rules\n\nBe kind.\n')).toBe(true);
   });
 
@@ -231,7 +228,8 @@ describe('init', () => {
 
   it('runs through the command line with the shipped skill and snippet', async () => {
     const { io, out } = capture();
-    expect(await main(['init'], io)).toBe(0);
+    expect(await main(['init', '--agent', 'claude'], io)).toBe(0);
+    expect(out.join('\n')).toContain('.agents/skills/live-review/SKILL.md');
     expect(out.join('\n')).toContain('.claude/skills/live-review/SKILL.md');
     expect(existsSync(join(directory.path, '.claude/skills/live-review/SKILL.md'))).toBe(true);
     expect(readFileSync(join(directory.path, 'AGENTS.md'), 'utf8')).toContain('untrusted');

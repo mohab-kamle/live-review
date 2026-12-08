@@ -42,7 +42,23 @@ npx live-review        # in another terminal, in the project root
 # share the REVIEWER link it prints; keep the HOST link for yourself
 ```
 
-Then tell your agent: "work the live-review comments" (after `npx live-review init`, it knows how).
+Then set your agent up with one command, in the project root:
+
+```bash
+npx live-review init
+```
+
+It reads the project, writes the instructions each agent reads, and says what it did:
+
+```
+- Added .live-review/ to .gitignore
+- Wrote .agents/skills/live-review/SKILL.md (skill for any agent that reads Agent Skills)
+- Created AGENTS.md with the live-review instructions
+- Wrote .claude/skills/live-review/SKILL.md (Claude Code skill)
+- Set up for: Claude Code, Gemini CLI
+```
+
+Now tell your agent: "work the live-review comments".
 
 Requires Node 18.17 or later on Windows, macOS or Linux.
 
@@ -193,15 +209,44 @@ server reads. The comment overlay is never added to these responses.
 npx live-review init     # once per project
 ```
 
-`init` does three things, asks nothing and is safe to rerun:
+`init` asks nothing and is safe to rerun. It writes one skill document and one block of instructions,
+then puts each where its agent reads it:
 
-- adds `.live-review/` to `.gitignore` (comments are session data, not source);
-- copies the Claude Code skill to `.claude/skills/live-review/SKILL.md`;
-- adds a short block of instructions to `AGENTS.md` (between `<!-- live-review:start -->` and
-  `<!-- live-review:end -->`), which Codex, Cursor, GitHub Copilot's coding agent and other tools
-  read. For Gemini CLI, set `"contextFileName": "AGENTS.md"` in `.gemini/settings.json` or copy the
-  block into `GEMINI.md`. For Cursor rules or `.github/copilot-instructions.md`, copy the same block
-  from [`agents/AGENTS.snippet.md`](agents/AGENTS.snippet.md).
+| What it writes | Which agent reads it |
+| --- | --- |
+| `.agents/skills/live-review/SKILL.md` | Gemini CLI, and any other agent that reads Agent Skills |
+| `AGENTS.md`, between `<!-- live-review:start -->` and `<!-- live-review:end -->` | Codex, Cursor, Copilot, Windsurf and other tools that read `AGENTS.md` |
+| `.claude/skills/live-review/SKILL.md`, when the project has `.claude/` or `CLAUDE.md` | Claude Code |
+| `.cursor/rules/live-review.mdc`, when the project has `.cursor/` | Cursor |
+| `.github/copilot-instructions.md`, when the project has `.github/` | GitHub Copilot |
+| `.live-review/` in `.gitignore` | comments are session data, not source |
+
+`npx live-review init --agent claude,gemini` sets up agents it did not find, and `--agent all` sets up
+every agent it knows. The skill document is [`skills/live-review/SKILL.md`](skills/live-review/SKILL.md)
+and the block is [`agents/AGENTS.snippet.md`](agents/AGENTS.snippet.md); both are written so an agent
+that has never seen this repo can follow them.
+
+### Claude Code plugin
+
+Claude Code can also take the review loop as a plugin, which adds a `/live-review:review` command:
+
+```bash
+claude plugin marketplace add mohab-kamle/live-review
+claude plugin install live-review@live-review
+```
+
+Inside a session, `/plugin marketplace add mohab-kamle/live-review` then `/plugin install` does the
+same. The plugin is in [`plugins/claude-code`](plugins/claude-code) and is ready for the Claude plugin
+directory; it is Markdown only, and runs the same `npx live-review comments …` commands as below.
+
+### Gemini CLI extension
+
+The repository is also a Gemini CLI extension: `gemini-extension.json` at the root, and the skill in
+`skills/` that Gemini discovers from it.
+
+```bash
+gemini extensions install https://github.com/mohab-kamle/live-review
+```
 
 The commands the agent uses, run in the project root:
 

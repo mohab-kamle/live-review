@@ -1,4 +1,4 @@
-// `live-review init`: sets a project up for any AI coding agent, without asking anything.
+// `live-review init`: sets a project up for the AI agents it uses, without asking anything.
 // It is safe to run again: each step leaves a file alone when it already says the right thing.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -7,11 +7,31 @@ export const SNIPPET_START = '<!-- live-review:start -->';
 export const SNIPPET_END = '<!-- live-review:end -->';
 const IGNORE_LINE = '.live-review/';
 
+/** The portable skill: the Agent Skills folder that Gemini CLI and other tools read. */
+export const PORTABLE_SKILL = '.agents/skills/live-review/SKILL.md';
+/** Where Claude Code reads a project skill. */
+export const CLAUDE_SKILL = '.claude/skills/live-review/SKILL.md';
+/** Cursor's project rule. */
+export const CURSOR_RULE = '.cursor/rules/live-review.mdc';
+/** GitHub Copilot's repository-wide instructions. */
+export const COPILOT_FILE = '.github/copilot-instructions.md';
+
 export interface InitSources {
-  /** The Claude Code skill to copy into .claude/skills/live-review/SKILL.md. */
+  /** The one skill document, copied wherever an agent reads skills. */
   skill: string;
-  /** The instructions block for AGENTS.md. */
+  /** The instructions block, put into AGENTS.md and the other instruction files. */
   snippet: string;
+}
+
+export interface AgentAdapter {
+  /** The name `--agent` takes. */
+  id: string;
+  /** How the agent is named in the output. */
+  label: string;
+  /** Paths whose presence in a project shows the agent is used there. */
+  markers: readonly string[];
+  /** Writes the agent's own file, and says what it did. Empty when a shared file covers it. */
+  install(cwd: string, sources: InitSources): string[];
 }
 
 function ensureIgnored(cwd: string): string {
@@ -26,15 +46,14 @@ function ensureIgnored(cwd: string): string {
   return `${current ? 'Added' : 'Created .gitignore with'} .live-review/ to .gitignore`;
 }
 
-function ensureSkill(cwd: string, skill: string): string {
-  const file = join(cwd, '.claude', 'skills', 'live-review', 'SKILL.md');
-  if (existsSync(file) && readFileSync(file, 'utf8') === skill) {
-    return '.claude/skills/live-review/SKILL.md is up to date';
-  }
+/** Writes a whole file, and leaves it alone when it already says exactly this. */
+function ensureFile(cwd: string, relative: string, content: string, label: string): string {
+  const file = join(cwd, relative);
   const existed = existsSync(file);
+  if (existed && readFileSync(file, 'utf8') === content) return `${relative} is up to date`;
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, skill);
-  return `${existed ? 'Updated' : 'Wrote'} .claude/skills/live-review/SKILL.md (Claude Code skill)`;
+  writeFileSync(file, content);
+  return `${existed ? 'Updated' : 'Wrote'} ${relative} (${label})`;
 }
 
 /** The AGENTS.md text with the live-review block put in, or replaced when it is there already. */
@@ -50,20 +69,113 @@ export function withSnippet(current: string, snippet: string): string {
   return `${current}${separator}${block}\n`;
 }
 
-function ensureAgents(cwd: string, snippet: string): string {
-  const file = join(cwd, 'AGENTS.md');
+/** Puts the block into a file that may hold instructions of its own, and keeps the rest as it is. */
+function ensureBlock(cwd: string, relative: string, snippet: string): string {
+  const file = join(cwd, relative);
   const existed = existsSync(file);
   const current = existed ? readFileSync(file, 'utf8') : '';
   const next = withSnippet(current, snippet);
-  if (next === current) return 'AGENTS.md already has the live-review instructions';
+  if (next === current) return `${relative} already has the live-review instructions`;
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, next);
-  if (!existed) return 'Created AGENTS.md with the live-review instructions';
+  if (!existed) return `Created ${relative} with the live-review instructions`;
   return current.includes(SNIPPET_START)
-    ? 'Updated the live-review instructions in AGENTS.md'
-    : 'Added the live-review instructions to AGENTS.md';
+    ? `Updated the live-review instructions in ${relative}`
+    : `Added the live-review instructions to ${relative}`;
+}
+
+/** Cursor reads a project rule from front matter: no `alwaysApply`, so it loads when relevant. */
+export function cursorRule(snippet: string): string {
+  const description = 'Work the comments reviewers pin during a live-review session';
+  return `---\ndescription: ${description}\nalwaysApply: false\n---\n\n${snippet.trim()}\n`;
+}
+
+/**
+ * The agents `init` knows about, with the files whose presence in a project shows it is used there.
+ * Claude Code and Cursor each get a file of their own; the rest read the portable skill or
+ * AGENTS.md, which are written in every project.
+ */
+export const ADAPTERS: readonly AgentAdapter[] = [
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    markers: ['.claude', 'CLAUDE.md'],
+    install: (cwd, sources) => [ensureFile(cwd, CLAUDE_SKILL, sources.skill, 'Claude Code skill')],
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini CLI',
+    markers: ['.gemini', 'GEMINI.md'],
+    install: () => [`Gemini CLI: reads ${PORTABLE_SKILL}`],
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    markers: ['.cursor', '.cursorrules'],
+    install: (cwd, sources) => [
+      ensureFile(cwd, CURSOR_RULE, cursorRule(sources.snippet), 'Cursor rule'),
+    ],
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot',
+    markers: [COPILOT_FILE, '.github/instructions', '.github'],
+    install: (cwd, sources) => [ensureBlock(cwd, COPILOT_FILE, sources.snippet)],
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    markers: ['.codex'],
+    install: () => ['Codex: reads AGENTS.md'],
+  },
+  {
+    id: 'windsurf',
+    label: 'Windsurf',
+    markers: ['.windsurf', '.windsurfrules'],
+    install: () => ['Windsurf: reads AGENTS.md'],
+  },
+];
+
+/** The agents whose files this project already has. */
+export function detectAgents(cwd: string): AgentAdapter[] {
+  return ADAPTERS.filter((adapter) =>
+    adapter.markers.some((marker) => existsSync(join(cwd, marker))),
+  );
+}
+
+/** The adapters `--agent` names, or every one for `all`. */
+function selectAgents(names: readonly string[]): AgentAdapter[] {
+  const wanted = names.map((name) => name.trim()).filter(Boolean);
+  if (wanted.length === 1 && wanted[0] === 'all') return [...ADAPTERS];
+  return wanted.map((name) => {
+    const adapter = ADAPTERS.find((candidate) => candidate.id === name);
+    if (!adapter) {
+      const known = ADAPTERS.map((candidate) => candidate.id).join(', ');
+      throw new Error(`Unknown agent "${name}". Use one of: ${known}, or all.`);
+    }
+    return adapter;
+  });
+}
+
+export interface InitOptions {
+  /** Agents to set up even when the project has no sign of them. `all` does every one. */
+  agents?: readonly string[];
 }
 
 /** Runs every step and returns one line per step saying what it did. */
-export function runInit(cwd: string, sources: InitSources): string[] {
-  return [ensureIgnored(cwd), ensureSkill(cwd, sources.skill), ensureAgents(cwd, sources.snippet)];
+export function runInit(cwd: string, sources: InitSources, options: InitOptions = {}): string[] {
+  const named = options.agents ?? [];
+  const chosen = named.length > 0 ? selectAgents(named) : detectAgents(cwd);
+  const lines = [
+    ensureIgnored(cwd),
+    ensureFile(cwd, PORTABLE_SKILL, sources.skill, 'skill for any agent that reads Agent Skills'),
+    ensureBlock(cwd, 'AGENTS.md', sources.snippet),
+  ];
+  for (const adapter of chosen) lines.push(...adapter.install(cwd, sources));
+  lines.push(
+    chosen.length === 0
+      ? 'No agent files found here: AGENTS.md and the portable skill cover every agent.'
+      : `Set up for: ${chosen.map((adapter) => adapter.label).join(', ')}`,
+  );
+  return lines;
 }
