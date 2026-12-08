@@ -93,6 +93,8 @@ reviewer browsers ──https──> cloudflared quick tunnel ──> live-revie
 live-review [--target http://localhost:5173] [options]
 
   --target <url>        The dev server. Default: the first common dev port that answers.
+  --run "<command>"     Start the dev server yourself, once the addresses are known. Not with --target.
+  --tunnels <names>     One public address per name (site,app): a tunnel each, 1 to 4 names.
   --port <n>            Port for the review proxy (default 4747, or any free port if taken).
   --proxy /path=<url>   Also forward /path/* to another local backend, prefix removed. Repeatable.
   --no-tunnel           No public tunnel: serve on this machine and the local network only.
@@ -109,6 +111,51 @@ platform from `github.com/cloudflare/cloudflared` once, into `%LOCALAPPDATA%\liv
 
 `--no-tunnel` skips the tunnel and listens on your network; it prints a link for each of your
 network addresses. Reviewers must be on the same network.
+
+### Several addresses, and starting the dev server (`--tunnels`, `--run`)
+
+Some apps serve two products from one dev server and tell them apart by address: a marketing site
+and the app itself, say. `--tunnels` gives the session one public address per name, and
+`--run` starts the dev server **after** those addresses are known, so the dev server can be told
+which is which.
+
+```bash
+npx live-review --tunnels site,app --run "vite --port {port}"
+```
+
+- Each name is 1 to 20 characters: a lowercase letter, then lowercase letters, digits or dashes.
+  One to four names, each different.
+- One Cloudflare quick tunnel is opened per name, all in front of the same review proxy. With
+  `--no-tunnel` the names still work: the first name is `http://127.0.0.1:<port>` and the rest
+  are `http://<name>.localhost:<port>`, which browsers resolve to this machine.
+- `{port}` in the command becomes a free local port live-review picked. The command runs through
+  your shell, and live-review waits (up to 90 seconds) until `http://127.0.0.1:<port>` answers
+  before it starts proxying to it. Ctrl+C stops the dev server, then closes the tunnels.
+- The dev server gets the addresses in its environment:
+
+  | Variable | What it holds |
+  | --- | --- |
+  | `LIVE_REVIEW_PORT` | The port the dev server must listen on |
+  | `LIVE_REVIEW_URL` | The address, when there are no names (one address) |
+  | `LIVE_REVIEW_URL_<NAME>` | That name's address, the name upper-cased with `-` turned into `_` |
+  | `LIVE_REVIEW_URLS` | Every address as JSON, `{"name": "url"}` |
+
+So a Vite config can tell the two products apart:
+
+```ts
+// vite.config.ts
+const site = process.env.LIVE_REVIEW_URL_SITE;   // https://….trycloudflare.com
+const app = process.env.LIVE_REVIEW_URL_APP;     // https://….trycloudflare.com
+export default defineConfig({
+  server: { allowedHosts: true },
+  define: { __SITE_URL__: JSON.stringify(site), __APP_URL__: JSON.stringify(app) },
+});
+```
+
+Reviewers get one link per address. Comments, cursors and pointing are kept apart by address:
+the first address keeps bare page keys (`/pricing`, so comments from before still match) and every
+other address prefixes its name (`app:/dashboard`). Following the host across addresses works: if
+the host moves to `app:/x`, followers go to the app address on `/x`.
 
 ### Other local backends (`--proxy`)
 

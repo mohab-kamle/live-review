@@ -104,7 +104,13 @@ export type ClientMessage =
   | { type: 'cursor-leave' }
   | { type: 'point'; page: string; selector: string; snippet: string }
   | { type: 'point-clear' }
-  | { type: 'view'; href: string; scroll: { anchor?: Anchor; fraction: number } }
+  | {
+      type: 'view';
+      href: string;
+      scroll: { anchor?: Anchor; fraction: number };
+      /** The name of the address the host is on, when the session has named addresses. */
+      name?: string;
+    }
   | {
       type: 'comment-add';
       page: string;
@@ -126,6 +132,12 @@ export type ServerMessage =
   | { type: 'comments'; comments: ReviewComment[] }
   | { type: 'cursor'; from: string; anchor: Anchor | null }
   | { type: 'point'; from: string; target: { page: string; selector: string } | null }
-  | { type: 'view'; from: string; href: string; scroll: { anchor?: Anchor; fraction: number } }
+  | {
+      type: 'view';
+      from: string;
+      href: string;
+      scroll: { anchor?: Anchor; fraction: number };
+      name?: string;
+    }
   | { type: 'go-sent'; go: GoSignal }
   | { type: 'refused'; reason: string };

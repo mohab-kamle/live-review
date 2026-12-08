@@ -4,9 +4,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { buildEnv, parseNames, substitutePort } from '../server/addresses.ts';
+import { type DevServer, freePort, startDevServer } from '../server/dev-server.ts';
 import { startSession } from '../server/session.ts';
-import { COMMON_PORTS, detectTarget, resolveTarget } from '../server/target.ts';
-import { COMMENTS_FILE } from '../shared/protocol.ts';
+import { COMMON_PORTS, detectTarget, resolveTarget, type Target } from '../server/target.ts';
+import { COMMENTS_FILE, HOST_PARAM } from '../shared/protocol.ts';
 import {
   COMMENTS_USAGE,
   parseTimeout,
@@ -38,6 +40,9 @@ Start a session in front of your dev server:
   live-review [--target http://localhost:5173] [options]
 
   --target <url>        The dev server. Default: the first of ports ${COMMON_PORTS.join(', ')} that answers.
+  --run "<command>"     Start the dev server yourself, once the addresses are known. {port} in the
+                        command becomes the free port it must listen on. Not with --target.
+  --tunnels <names>     One public address per name (site,app): a tunnel each, 1 to 4 names.
   --port <n>            Port for the review proxy (default 4747, or any free port if taken).
   --proxy /path=<url>   Also forward /path/* to another local backend, prefix removed. Repeatable.
   --no-tunnel           No public tunnel: serve on this machine and the local network only.
@@ -87,19 +92,31 @@ function banner(
   session: Awaited<ReturnType<typeof startSession>>,
   tunnel: boolean,
   target: string,
+  names: readonly string[],
+  devPort: number | undefined,
 ) {
+  const named = names.length > 0;
+  const label = (name: string) => (name === '' ? '' : `  [${name}]`);
+  const entries = Object.entries(session.addresses);
   const lines = [
     '',
     `live-review is running in front of ${target}. Ctrl+C stops it${tunnel ? ' and closes the tunnel' : ''}.`,
     '',
     '  HOST (you), keep this to yourself. It lets its holder approve comments:',
-    `    ${session.hostLink}`,
-    `    ${session.localHostLink}  (this machine)`,
+    ...entries.map(
+      ([name, origin]) => `    ${origin}/?${HOST_PARAM}=${session.hostToken}${label(name)}`,
+    ),
+    ...(named ? [] : [`    ${session.localHostLink}  (this machine)`]),
     '',
     '  REVIEWERS, share only with them:',
-    `    ${session.reviewerLink}`,
-    ...session.lanLinks.slice(1).map((link) => `    ${link}  (other network address)`),
+    ...entries.map(([name, origin]) => `    ${origin}/${label(name)}`),
+    ...(named
+      ? []
+      : session.lanLinks.slice(1).map((link) => `    ${link}  (other network address)`)),
     '',
+    ...(devPort === undefined
+      ? []
+      : [`  DEV SERVER: started with --run, listening on port ${devPort}.`, '']),
     `Anyone holding a link can use your dev server${tunnel ? ' from anywhere' : ' from your network'} until you stop this.`,
     `Comments: ${session.commentsFile}`,
     'Agent: live-review watch   (or: live-review comments list --status approved)',
@@ -113,6 +130,8 @@ async function start(args: string[], io: Io): Promise<number> {
     args,
     options: {
       target: { type: 'string' },
+      run: { type: 'string' },
+      tunnels: { type: 'string' },
       port: { type: 'string' },
       proxy: { type: 'string', multiple: true },
       'no-tunnel': { type: 'boolean' },
@@ -120,27 +139,61 @@ async function start(args: string[], io: Io): Promise<number> {
       'max-reviewers': { type: 'string' },
     },
   });
-  const target = values.target ? await resolveTarget(values.target) : await detectTarget();
-  if (!target) {
+  const run = values.run;
+  if (run !== undefined && values.target !== undefined) {
     io.err(
-      `No dev server answers on ports ${COMMON_PORTS.join(', ')}. Start it, or pass --target http://localhost:<port>.`,
+      '--run starts the dev server itself, so it cannot be used with --target. Use one of them.',
     );
     return 1;
+  }
+  const names = parseNames(values.tunnels);
+  let target: Target | undefined;
+  if (run === undefined) {
+    target = values.target ? await resolveTarget(values.target) : await detectTarget();
+    if (!target) {
+      io.err(
+        `No dev server answers on ports ${COMMON_PORTS.join(', ')}. Start it, or pass --target http://localhost:<port>.`,
+      );
+      return 1;
+    }
   }
   const tunnel = !values['no-tunnel'];
   const overlayScript = readFileSync(fromRoot('dist', 'overlay.js'));
   const session = await startSession({
-    target,
+    ...(target && { target }),
     overlayScript,
     proxies: values.proxy ?? [],
     port: positiveInteger(values.port, '--port') ?? DEFAULT_PORT,
     tunnel,
+    names,
     bindHost: values.host,
     maxReviewers: positiveInteger(values['max-reviewers'], '--max-reviewers'),
     cwd: io.cwd,
     log: io.err,
   });
-  io.out(banner(session, tunnel, target.url.origin));
+
+  // With --run the addresses come first: the dev server only starts once it knows them.
+  let devServer: DevServer | undefined;
+  let devPort: number | undefined;
+  if (run !== undefined) {
+    try {
+      devPort = await freePort();
+      const env = buildEnv({ names, urls: session.addresses, port: devPort });
+      devServer = await startDevServer({
+        command: substitutePort(run, devPort),
+        port: devPort,
+        env,
+        log: io.err,
+      });
+      session.setTarget({ url: new URL(`http://127.0.0.1:${devPort}`), connectHost: '127.0.0.1' });
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
+  }
+  io.out(
+    banner(session, tunnel, target?.url.origin ?? `http://127.0.0.1:${devPort}`, names, devPort),
+  );
   void announceUpdate({ current: version(), env: process.env, log: io.err });
   for (const spec of values.proxy ?? []) {
     io.out(`Forwarding ${spec.split('=')[0]}/* -> ${spec.slice(spec.indexOf('=') + 1)}`);
@@ -152,6 +205,7 @@ async function start(args: string[], io: Io): Promise<number> {
       if (stopping) return;
       stopping = true;
       io.err('Stopping live-review…');
+      devServer?.stop();
       session.close().finally(done);
     };
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
