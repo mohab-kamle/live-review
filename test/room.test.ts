@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { ALLOWANCES } from '../src/server/rate-limit.ts';
 import { isHostToken, Room } from '../src/server/room.ts';
-import type { ReviewComment, ServerMessage } from '../src/shared/protocol.ts';
+import type { CommentStore, ReviewComment, ServerMessage } from '../src/shared/protocol.ts';
 
 const TOKEN = 'host-secret';
 
 function setUp(stored: ReviewComment[] = [], maxReviewers?: number) {
-  let file = stored;
+  let file: CommentStore = { comments: stored };
   const broadcasts: ServerMessage[] = [];
   const room = new Room({
     hostToken: TOKEN,
     maxReviewers,
-    file: { read: () => file, write: (comments) => (file = [...comments]) },
+    file: {
+      read: () => file,
+      write: (next) => {
+        file = next.go
+          ? { comments: [...next.comments], go: next.go }
+          : { comments: [...next.comments] };
+      },
+    },
     broadcast: (message) => broadcasts.push(message),
   });
   const join = (name: string, token?: string, device?: string) => {
@@ -21,7 +28,7 @@ function setUp(stored: ReviewComment[] = [], maxReviewers?: number) {
     room.receive(key, { type: 'hello', name, token, device });
     return { key, inbox, say: (message: unknown) => room.receive(key, message) };
   };
-  return { room, broadcasts, join, comments: () => file };
+  return { room, broadcasts, join, comments: () => file.comments, store: () => file };
 }
 
 const commentMessage = {

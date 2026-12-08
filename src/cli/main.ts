@@ -7,7 +7,14 @@ import { parseArgs } from 'node:util';
 import { startSession } from '../server/session.ts';
 import { COMMON_PORTS, detectTarget, resolveTarget } from '../server/target.ts';
 import { COMMENTS_FILE } from '../shared/protocol.ts';
-import { COMMENTS_USAGE, printable, runCommentsCommand, watchApproved } from './comments.ts';
+import {
+  COMMENTS_USAGE,
+  parseTimeout,
+  printable,
+  runCommentsCommand,
+  waitForGo,
+  watchApproved,
+} from './comments.ts';
 import { runInit } from './init.ts';
 
 /** The package's root: the nearest folder up from this file that holds package.json. */
@@ -38,6 +45,7 @@ Start a session in front of your dev server:
 
 For the AI agent (run in the same directory as the session):
   live-review comments list [--status approved] [--json]
+  live-review comments wait-go [--timeout 30m]   Blocks until the host sends the approved comments.
   live-review comments working <id>
   live-review comments done <id> "what changed"
   live-review comments skip <id> "why not"
@@ -170,6 +178,27 @@ async function watch(args: string[], io: Io): Promise<number> {
   return 0;
 }
 
+/** Blocks until the host presses Go, then prints the comments it sent. Exit 2 on a timeout. */
+async function waitGo(args: string[], io: Io): Promise<number> {
+  const { values } = parseArgs({ args, options: { timeout: { type: 'string' } } });
+  const timeoutMs = parseTimeout(values.timeout);
+  if (values.timeout !== undefined && timeoutMs === undefined) {
+    io.err('--timeout must look like 30m, 90s or 2h.');
+    return 1;
+  }
+  const controller = new AbortController();
+  process.once('SIGINT', () => controller.abort());
+  process.once('SIGTERM', () => controller.abort());
+  const result = await waitForGo({
+    file: resolve(io.cwd, COMMENTS_FILE),
+    ...(timeoutMs !== undefined && { timeoutMs }),
+    signal: controller.signal,
+  });
+  if (result.output) io.out(result.output);
+  if (result.error) io.err(printable(result.error));
+  return result.code;
+}
+
 function init(io: Io): number {
   const skill = readFileSync(fromRoot('skills', 'live-review', 'SKILL.md'), 'utf8');
   const snippet = readFileSync(fromRoot('agents', 'AGENTS.snippet.md'), 'utf8');
@@ -197,6 +226,7 @@ export async function main(argv: string[], io: Io = defaultIo): Promise<number> 
           io.err(COMMENTS_USAGE);
           return 1;
         }
+        if (rest[0] === 'wait-go') return await waitGo(rest.slice(1), io);
         const result = runCommentsCommand(rest, resolve(io.cwd, COMMENTS_FILE));
         if (result.output) io.out(result.output);
         if (result.error) io.err(printable(result.error));

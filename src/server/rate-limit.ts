@@ -20,6 +20,8 @@ export const ALLOWANCES: Record<ClientMessageType, Allowance> = {
   view: { count: 30, windowMs: SECOND },
   'comment-add': { count: 10, windowMs: MINUTE },
   'comment-decide': { count: 60, windowMs: MINUTE },
+  'comment-edit': { count: 30, windowMs: MINUTE },
+  go: { count: 10, windowMs: MINUTE },
 };
 
 /** Counts one client's messages in fixed windows, one window per message type. */

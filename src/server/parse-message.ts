@@ -4,9 +4,11 @@
 import {
   type Anchor,
   type ClientMessage,
+  type CommentTarget,
   HOST_DECISIONS,
   type HostDecision,
   LIMITS,
+  MAX_TARGETS,
 } from '../shared/protocol.ts';
 
 type Fields = Record<string, unknown>;
@@ -43,6 +45,28 @@ function anchor(value: unknown): Anchor | undefined {
   return p !== undefined && s !== undefined && x !== undefined && y !== undefined
     ? { page: p, selector: s, x, y }
     : undefined;
+}
+
+function target(value: unknown): CommentTarget | undefined {
+  if (!isFields(value)) return undefined;
+  const parsed = {
+    page: page(value.page),
+    selector: selector(value.selector),
+    snippet: snippet(value.snippet),
+  };
+  return complete(parsed) ? (parsed as CommentTarget) : undefined;
+}
+
+/** 1..MAX_TARGETS well-formed targets, otherwise undefined. */
+function targets(value: unknown): CommentTarget[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_TARGETS) return undefined;
+  const parsed: CommentTarget[] = [];
+  for (const each of value) {
+    const one = target(each);
+    if (!one) return undefined;
+    parsed.push(one);
+  }
+  return parsed;
 }
 
 function decision(value: unknown): HostDecision | undefined {
@@ -119,15 +143,42 @@ function parseFields(input: Fields): ClientMessage | undefined {
     case 'view':
       return parseView(input);
     case 'comment-add': {
+      const body = text(input.text, 1, LIMITS.text, true);
+      if (body === undefined) return undefined;
+      // With targets, the first one is the comment's page, selector and snippet, so a server or
+      // CLI that reads only those still sees the same comment.
+      if (input.targets !== undefined) {
+        const picked = targets(input.targets);
+        const first = picked?.[0];
+        if (!picked || !first) return undefined;
+        return {
+          type: 'comment-add',
+          page: first.page,
+          selector: first.selector,
+          snippet: first.snippet,
+          text: body,
+          targets: picked,
+        };
+      }
       const message = {
         type: 'comment-add' as const,
         page: page(input.page),
         selector: selector(input.selector),
         snippet: snippet(input.snippet),
+        text: body,
+      };
+      return complete(message) ? (message as ClientMessage) : undefined;
+    }
+    case 'comment-edit': {
+      const message = {
+        type: 'comment-edit' as const,
+        id: text(input.id, 1, LIMITS.id),
         text: text(input.text, 1, LIMITS.text, true),
       };
       return complete(message) ? (message as ClientMessage) : undefined;
     }
+    case 'go':
+      return { type: 'go' };
     case 'comment-decide': {
       const message = {
         type: 'comment-decide' as const,

@@ -1,22 +1,23 @@
 // What the overlay draws, all of it inside one shadow root so the app's styles never reach it and
 // it never reaches the app's. Every render function rebuilds its own container from the state.
+
+import { firstWords, mentionAt, splitMentions } from '../shared/mentions.ts';
 import type {
   Anchor,
   CommentStatus,
+  GoSignal,
   HostDecision,
   Person,
   ReviewComment,
 } from '../shared/protocol.ts';
 import { LIMITS } from '../shared/protocol.ts';
 import { screenPointFor, shownElement } from './geometry.ts';
+import { type Pick, selectionSummary } from './selection.ts';
 
 export type Mode = 'idle' | 'point' | 'comment';
 
-export interface Target {
-  page: string;
-  selector: string;
-  snippet: string;
-}
+/** The element a comment is about: which page, which selector, and what it says. */
+export type Target = Pick;
 
 export interface OverlayState {
   me?: Person;
@@ -33,6 +34,24 @@ export interface OverlayState {
   connected: boolean;
   composing?: Target;
   notice?: string;
+  /** The elements the comment being written is about, shared by every tab of this origin. */
+  picks: Pick[];
+  /** True while a plain tap adds to the selection instead of starting a new one. */
+  addMore: boolean;
+  /** What is being typed in the composer, kept so a redraw never loses it. */
+  draft: string;
+  /** The comment being edited, when one is. */
+  editing?: string;
+  /** What is being typed in the edit box. */
+  editText: string;
+  /** Where the caret is in the edit box. */
+  editCaret: number;
+  /** The comment to point out for a moment, after a mention was clicked. */
+  highlight?: string;
+  /** The comment whose page the reader may open, after a mention was clicked. */
+  openPage?: string;
+  /** The last time the host told the agent to work. */
+  go?: GoSignal;
 }
 
 export interface OverlayActions {
@@ -45,6 +64,26 @@ export interface OverlayActions {
   sendComment(text: string): void;
   cancelComment(): void;
   showComment(id: string): void;
+  /** Takes one element out of the selection. */
+  dropPick(pick: Pick): void;
+  /** Turns the "add another element" mode on and off. */
+  toggleAddMore(): void;
+  /** Opens the edit box on a comment. */
+  startEdit(id: string): void;
+  /** Keeps what is being typed in the edit box. */
+  editText(id: string, text: string, caret: number): void;
+  /** Saves the edited text. */
+  saveEdit(id: string, text: string): void;
+  /** Closes the edit box. */
+  cancelEdit(): void;
+  /** Follows a #n in a comment to the comment it names. */
+  openMention(number: number): void;
+  /** Goes to another page of this origin. */
+  openPage(page: string): void;
+  /** Tells the agent to work on the approved comments. */
+  sendGo(): void;
+  /** Keeps what is being typed in the composer. */
+  draft(text: string): void;
 }
 
 // Custom properties cross into a shadow root, so every one the overlay uses carries its own prefix
@@ -62,6 +101,8 @@ export const STYLES = `
   color: #fff; font-size: 12px; line-height: 16px; white-space: nowrap; }
 .outline { position: fixed; border: 2px solid; border-radius: 4px; }
 .outline .tag { position: absolute; top: -22px; left: -2px; margin: 0; }
+.outline.pick { border-style: dashed; border-color: var(--lr-accent); }
+.outline.pick .tag { background: var(--lr-accent); }
 .pin { position: fixed; pointer-events: auto; width: 26px; height: 26px; margin: -13px 0 0 -13px;
   padding: 0; border-radius: 999px; border: 2px solid #fff; background: var(--lr-ink); color: #fff;
   font-size: 12px; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.3); }
@@ -80,6 +121,7 @@ button { font: inherit; font-size: 13px; color: inherit; background: transparent
 button:hover { background: var(--lr-mist); }
 button[aria-pressed="true"] { background: var(--lr-accent-tint); color: var(--lr-accent); border-color: currentColor; }
 button.primary { background: var(--lr-ink); color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--lr-focus); outline-offset: 2px; }
 .people { display: flex; gap: 2px; padding: 0 6px; }
 .dot { width: 22px; height: 22px; border-radius: 999px; color: #fff; font-size: 11px;
@@ -88,10 +130,12 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .status.off { background: var(--lr-accent); }
 .panel { width: min(360px, calc(100vw - 32px)); max-height: min(60vh, 520px); overflow: auto; padding: 8px; }
 .panel h2 { font-size: 13px; font-weight: 500; margin: 4px 6px 8px; color: var(--lr-muted); }
+.panel-head { display: flex; gap: 6px; padding: 0 6px 8px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .item { padding: 8px; border-radius: 8px; }
 .item + .item { border-top: 1px solid var(--lr-line); }
 .item.here { background: var(--lr-mist); }
+.item.flash { background: var(--lr-accent-tint); }
 .meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--lr-muted); }
 .text { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { font-size: 12px; color: var(--lr-muted); overflow-wrap: anywhere; }
@@ -99,6 +143,9 @@ button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px
 .chip.new { background: var(--lr-accent-tint); color: var(--lr-accent); }
 .chip.approved, .chip.working { background: var(--lr-open-tint); color: var(--lr-open); }
 .chip.done { background: var(--lr-go-tint); color: var(--lr-go); }
+.chip.edited { background: var(--lr-mist); color: var(--lr-muted); }
+.mention { display: inline-block; padding: 0 4px; min-height: 0; font-size: 13px; border-radius: 4px;
+  color: var(--lr-open); background: var(--lr-open-tint); border-color: transparent; }
 .actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .form { padding: 12px; display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100vw - 32px)); }
 .form label { font-size: 13px; color: var(--lr-muted); }
@@ -106,6 +153,15 @@ textarea, input { font: inherit; font-size: 16px; color: inherit; width: 100%; p
   border: 1px solid #8a93a5; border-radius: 6px; background: #fff; }
 textarea { min-height: 80px; resize: vertical; }
 .quote { font-size: 12px; color: var(--lr-muted); overflow-wrap: anywhere; }
+.summary { font-size: 12px; color: var(--lr-muted); }
+.picks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.pick { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.pick .page { color: var(--lr-muted); overflow-wrap: anywhere; }
+.pick .drop { margin-left: auto; padding: 0 8px; min-height: 24px; }
+.suggestions { display: flex; flex-direction: column; gap: 2px; }
+.suggestion { text-align: left; font-size: 12px; padding: 4px 8px; min-height: 24px; }
+.edit { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.edit textarea { min-height: 60px; }
 .notice { padding: 8px 12px; font-size: 13px; }
 .mode-hint { font-size: 12px; color: var(--lr-muted); padding: 0 6px; }
 @media (max-width: 480px) { .dock { right: 8px; bottom: 8px; max-width: calc(100vw - 16px); } }
@@ -174,14 +230,14 @@ export function renderMarks(
 ): void {
   layer.replaceChildren();
   const byId = new Map(state.people.map((person) => [person.id, person]));
-  state.comments.forEach((comment, index) => {
+  state.comments.forEach((comment) => {
     if (comment.page !== page) return;
     // Resolved afresh on every draw, so a pin finds its element again after the app re-renders.
     const point = screenPointFor({ page, selector: comment.selector, x: 1, y: 0 }, page);
     if (!point) return;
-    const pin = button(String(index + 1), () => onPin(comment.id), {
+    const pin = button(String(comment.number), () => onPin(comment.id), {
       class: `pin ${comment.status}`,
-      'aria-label': `Comment ${index + 1} by ${comment.author}: ${STATUS_WORDS[comment.status]}`,
+      'aria-label': `Comment ${comment.number} by ${comment.author}: ${STATUS_WORDS[comment.status]}`,
     });
     pin.style.left = `${Math.min(point.x, innerWidth - 14)}px`;
     pin.style.top = `${Math.max(point.y, 14)}px`;
@@ -202,6 +258,25 @@ export function renderMarks(
     });
     layer.append(outline);
   }
+  // Every element the comment being written is about, on this page, keeps its outline.
+  state.picks.forEach((pick, index) => {
+    if (pick.page !== page) return;
+    const shown = shownElement(pick.selector);
+    if (!shown) return;
+    const box = shown.getBoundingClientRect();
+    const outline = element(
+      'div',
+      { class: 'outline pick' },
+      element('span', { class: 'tag' }, String(index + 1)),
+    );
+    Object.assign(outline.style, {
+      left: `${box.left - 3}px`,
+      top: `${box.top - 3}px`,
+      width: `${box.width + 6}px`,
+      height: `${box.height + 6}px`,
+    });
+    layer.append(outline);
+  });
 }
 
 /** Where each remote cursor on this page should be, for the glider to move it there. */
@@ -243,6 +318,15 @@ function shortPath(page: string | undefined): string {
   return `/${parts.slice(-2).join('/')}`.slice(0, 30);
 }
 
+/** The local time of a moment, as HH:MM. */
+function clockTime(at: string): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return '';
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
 function peopleList(state: OverlayState): HTMLElement {
   const list = element('div', { class: 'people', role: 'list', 'aria-label': 'Who is here' });
   const seen = new Set<string>();
@@ -269,10 +353,12 @@ function peopleList(state: OverlayState): HTMLElement {
 
 function modeHint(state: OverlayState): string {
   if (state.mode === 'idle') return '';
-  const pick = state.touch ? 'Tap' : 'Click';
-  return state.mode === 'point'
-    ? `${pick} something to point at it for everyone. Esc to stop.`
-    : `${pick} the thing your comment is about (or focus it and press Enter). Esc to stop.`;
+  if (state.mode === 'point') {
+    const pick = state.touch ? 'Tap' : 'Click';
+    return `${pick} something to point at it for everyone. Esc to stop.`;
+  }
+  if (state.touch) return 'Tap the thing your comment is about (or hold it). Esc to stop.';
+  return 'Click the thing your comment is about (or focus it and press Enter). Shift+click adds another. Esc to stop.';
 }
 
 /** The toolbar: modes, following, the comment list toggle and who is here. */
@@ -329,21 +415,92 @@ export function renderBar(bar: HTMLElement, state: OverlayState, actions: Overla
   );
 }
 
-function commentItem(
-  comment: ReviewComment,
-  index: number,
-  context: { isHost: boolean; page: string; actions: OverlayActions },
-): HTMLElement {
+/** What the panel needs to know about one comment: who may edit it, and what it mentions. */
+interface PanelContext {
+  isHost: boolean;
+  page: string;
+  actions: OverlayActions;
+  /** Every comment by its number, so a #n can be told apart from a plain "#n". */
+  byNumber: Map<number, ReviewComment>;
+  editing?: string;
+  editText: string;
+  editCaret: number;
+  highlight?: string;
+  openPage?: string;
+}
+
+/** The text of a comment, with every #n that names a comment turned into a link. */
+function commentText(comment: ReviewComment, context: PanelContext): HTMLElement {
+  const node = element('p', { class: 'text' });
+  for (const part of splitMentions(comment.text, (number) => context.byNumber.has(number))) {
+    if (part.number === undefined) {
+      node.append(part.text);
+      continue;
+    }
+    const number = part.number;
+    node.append(
+      button(part.text, () => context.actions.openMention(number), {
+        class: 'mention',
+        'data-focus': `mention-${number}`,
+        'aria-label': `Go to comment ${number}`,
+      }),
+    );
+  }
+  return node;
+}
+
+/** The inline box for editing a comment, with its own Save and Cancel. */
+function editBox(comment: ReviewComment, context: PanelContext): HTMLElement {
+  const field = element('textarea', {
+    class: 'edit-text',
+    maxlength: String(LIMITS.text),
+    'aria-label': `Edit comment ${comment.number}`,
+    'data-focus': `edit-text-${comment.id}`,
+  });
+  field.value = context.editText;
+  const caret = Math.max(0, Math.min(context.editCaret, field.value.length));
+  field.setSelectionRange(caret, caret);
+  field.addEventListener('input', () => {
+    context.actions.editText(comment.id, field.value, field.selectionStart ?? field.value.length);
+  });
+  return element(
+    'div',
+    { class: 'edit' },
+    field,
+    element(
+      'div',
+      { class: 'actions' },
+      button('Save', () => context.actions.saveEdit(comment.id, field.value), {
+        class: 'primary',
+        'data-focus': `save-${comment.id}`,
+      }),
+      button('Cancel', () => context.actions.cancelEdit(), {
+        'data-focus': `cancel-edit-${comment.id}`,
+      }),
+    ),
+  );
+}
+
+function commentItem(comment: ReviewComment, context: PanelContext): HTMLElement {
   const chip = element('span', { class: `chip ${comment.status}` }, STATUS_WORDS[comment.status]);
   const here = comment.page === context.page;
   const where = here ? '' : ` · ${comment.page}`;
   const role = comment.role === 'host' ? ' (host)' : '';
   const item = element(
     'li',
-    { class: `item${here ? ' here' : ''}`, 'data-comment': comment.id },
-    element('div', { class: 'meta' }, `${index + 1}. ${comment.author}${role}${where}`, chip),
+    {
+      class: `item${here ? ' here' : ''}${comment.id === context.highlight ? ' flash' : ''}`,
+      'data-comment': comment.id,
+    },
+    element(
+      'div',
+      { class: 'meta' },
+      `#${comment.number} ${comment.author}${role}${where}`,
+      chip,
+      comment.editedAt ? element('span', { class: 'chip edited' }, 'edited') : '',
+    ),
     comment.snippet && element('div', { class: 'quote' }, `On “${comment.snippet}”`),
-    element('p', { class: 'text' }, comment.text),
+    context.editing === comment.id ? editBox(comment, context) : commentText(comment, context),
     comment.note && element('div', { class: 'note' }, comment.note),
   );
   const buttons: HTMLElement[] = [];
@@ -351,7 +508,24 @@ function commentItem(
     buttons.push(
       button('Show', () => context.actions.showComment(comment.id), {
         'data-focus': `show-${comment.id}`,
-        'aria-label': `Show comment ${index + 1} on the page`,
+        'aria-label': `Show comment ${comment.number} on the page`,
+      }),
+    );
+  }
+  if (context.openPage === comment.id) {
+    buttons.push(
+      button('Open page', () => context.actions.openPage(comment.page), {
+        'data-focus': `open-page-${comment.id}`,
+        title: `Open ${comment.page}`,
+      }),
+    );
+  }
+  const mayEdit = comment.mine === true || context.isHost;
+  const editable = comment.status === 'new' || comment.status === 'approved';
+  if (mayEdit && editable && context.editing !== comment.id) {
+    buttons.push(
+      button('Edit', () => context.actions.startEdit(comment.id), {
+        'data-focus': `edit-${comment.id}`,
       }),
     );
   }
@@ -379,59 +553,229 @@ export function renderPanel(
   panel.hidden = !state.panelOpen || state.minimised;
   if (panel.hidden) return;
   const isHost = state.me?.role === 'host';
+  const byNumber = new Map(state.comments.map((comment) => [comment.number, comment]));
   const list = element('ol', { class: 'list' });
-  state.comments.forEach((comment, index) => {
-    list.append(commentItem(comment, index, { isHost, ...context }));
-  });
+  for (const comment of state.comments) {
+    list.append(
+      commentItem(comment, {
+        isHost,
+        byNumber,
+        editing: state.editing,
+        editText: state.editText,
+        editCaret: state.editCaret,
+        highlight: state.highlight,
+        openPage: state.openPage,
+        ...context,
+      }),
+    );
+  }
   const heading = state.comments.length
     ? `Comments${isHost ? ' · you approve what the agent works on' : ''}`
     : 'No comments yet';
-  panel.replaceChildren(element('h2', {}, heading), list);
+  const head: HTMLElement[] = [element('h2', {}, heading)];
+  if (isHost) {
+    const approved = state.comments.filter((comment) => comment.status === 'approved').length;
+    head.push(
+      element(
+        'div',
+        { class: 'panel-head' },
+        button(`Go (${approved} approved)`, context.actions.sendGo, {
+          class: 'primary',
+          'data-focus': 'go',
+          disabled: approved === 0 ? '' : undefined,
+          title: 'Tell the agent to work on the approved comments',
+        }),
+      ),
+    );
+  }
+  if (state.go) {
+    head.push(element('div', { class: 'note' }, `Sent to the agent at ${clockTime(state.go.at)}`));
+  }
+  panel.replaceChildren(...head, list);
 }
 
-/** The box for writing a comment on the element that was picked. */
-export function renderComposer(
-  composer: HTMLElement,
+/** The composer's parts, kept so a redraw can show the picks without touching what is typed. */
+interface ComposerParts {
+  target: Target;
+  field: HTMLTextAreaElement;
+  picks: HTMLElement;
+  suggestions: HTMLElement;
+  root: HTMLElement;
+}
+
+const composerParts = new WeakMap<HTMLElement, ComposerParts>();
+
+function sameTarget(a: Target, b: Target): boolean {
+  return a.page === b.page && a.selector === b.selector && a.snippet === b.snippet;
+}
+
+/** The comments the composer offers when a # is typed, the newest first. */
+function recentComments(state: OverlayState): ReviewComment[] {
+  return [...state.comments].sort((a, b) => b.number - a.number).slice(0, 5);
+}
+
+/** The suggestions under the composer, for the # being typed. */
+function showSuggestions(parts: ComposerParts, state: OverlayState, actions: OverlayActions): void {
+  const field = parts.field;
+  const at = mentionAt(field.value, field.selectionStart ?? field.value.length);
+  parts.suggestions.replaceChildren();
+  if (!at) return;
+  const query = at.query;
+  const matches = recentComments(state).filter(
+    (comment) => !query || String(comment.number).startsWith(query),
+  );
+  for (const comment of matches) {
+    parts.suggestions.append(
+      button(
+        `#${comment.number} ${firstWords(comment.text)}`,
+        () => insertMention(parts, state, actions, comment.number),
+        {
+          class: 'suggestion',
+          'data-focus': `suggest-${comment.number}`,
+          'aria-label': `Mention comment ${comment.number}`,
+        },
+      ),
+    );
+  }
+}
+
+/** Puts a #n where the caret is, as plain text. */
+function insertMention(
+  parts: ComposerParts,
   state: OverlayState,
   actions: OverlayActions,
-) {
-  composer.hidden = !state.composing;
-  if (!state.composing) {
-    composer.replaceChildren();
-    return;
-  }
+  number: number,
+): void {
+  const field = parts.field;
+  const caret = field.selectionStart ?? field.value.length;
+  const at = mentionAt(field.value, caret);
+  if (!at) return;
+  const mention = `#${number}`;
+  field.value = `${field.value.slice(0, at.start)}${mention}${field.value.slice(caret)}`;
+  const end = at.start + mention.length;
+  field.setSelectionRange(end, end);
+  actions.draft(field.value);
+  showSuggestions(parts, state, actions);
+}
+
+/** The picks of the comment being written, with a × on each and the way to add more. */
+function pickLines(state: OverlayState, actions: OverlayActions): HTMLElement[] {
+  if (state.picks.length === 0) return [];
+  const nodes: HTMLElement[] = [
+    element('div', { class: 'summary' }, selectionSummary(state.picks)),
+  ];
+  const list = element('ul', { class: 'picks' });
+  state.picks.forEach((pick, index) => {
+    const name = pick.snippet || pick.selector;
+    list.append(
+      element(
+        'li',
+        { class: 'pick' },
+        element('span', { class: 'snippet' }, name),
+        element('span', { class: 'page' }, pick.page),
+        button('×', () => actions.dropPick(pick), {
+          class: 'drop',
+          'aria-label': `Take ${name} out of this comment`,
+          'data-focus': `drop-${index}`,
+        }),
+      ),
+    );
+  });
+  nodes.push(list);
+  nodes.push(
+    button('+ add', actions.toggleAddMore, {
+      class: 'chip add',
+      'aria-pressed': String(state.addMore),
+      'data-focus': 'add-more',
+      title: 'Add another element to this comment',
+    }),
+  );
+  return nodes;
+}
+
+function updateComposerParts(
+  parts: ComposerParts,
+  state: OverlayState,
+  actions: OverlayActions,
+): void {
+  parts.picks.replaceChildren(...pickLines(state, actions));
+  showSuggestions(parts, state, actions);
+}
+
+function buildComposer(
+  state: OverlayState,
+  actions: OverlayActions,
+  target: Target,
+): ComposerParts {
   const field = element('textarea', {
     id: 'comment-text',
     maxlength: String(LIMITS.text),
     'aria-describedby': 'comment-on',
   });
+  const picks = element('div', { class: 'picks-box' });
+  const suggestions = element('div', { class: 'suggestions' });
+  const parts: ComposerParts = {
+    target,
+    field,
+    picks,
+    suggestions,
+    root: element('div', { class: 'form', role: 'dialog', 'aria-label': 'New comment' }),
+  };
+  field.value = state.draft;
   const send = () => {
     if (field.value.trim()) actions.sendComment(field.value);
   };
+  field.addEventListener('input', () => {
+    actions.draft(field.value);
+    showSuggestions(parts, state, actions);
+  });
   field.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) send();
     if (event.key === 'Escape') actions.cancelComment();
   });
-  composer.replaceChildren(
+  parts.root.append(
+    element('label', { for: 'comment-text' }, 'Your comment'),
     element(
       'div',
-      { class: 'form', role: 'dialog', 'aria-label': 'New comment' },
-      element('label', { for: 'comment-text' }, 'Your comment'),
-      element(
-        'div',
-        { class: 'quote', id: 'comment-on' },
-        state.composing.snippet ? `On “${state.composing.snippet}”` : 'On the selected element',
-      ),
-      field,
-      element(
-        'div',
-        { class: 'actions' },
-        button('Send', send, { class: 'primary', title: 'Ctrl+Enter' }),
-        button('Cancel', actions.cancelComment),
-      ),
+      { class: 'quote', id: 'comment-on' },
+      target.snippet ? `On “${target.snippet}”` : 'On the selected element',
+    ),
+    picks,
+    suggestions,
+    field,
+    element(
+      'div',
+      { class: 'actions' },
+      button('Send', send, { class: 'primary', title: 'Ctrl+Enter' }),
+      button('Cancel', actions.cancelComment),
     ),
   );
-  field.focus();
+  updateComposerParts(parts, state, actions);
+  return parts;
+}
+
+/** The box for writing a comment on the elements that were picked. */
+export function renderComposer(
+  composer: HTMLElement,
+  state: OverlayState,
+  actions: OverlayActions,
+): void {
+  composer.hidden = !state.composing;
+  if (!state.composing) {
+    composer.replaceChildren();
+    composerParts.delete(composer);
+    return;
+  }
+  const parts = composerParts.get(composer);
+  if (parts && sameTarget(parts.target, state.composing)) {
+    // The same comment: only the picks and the suggestions move, the text stays as it is.
+    updateComposerParts(parts, state, actions);
+    return;
+  }
+  const built = buildComposer(state, actions, state.composing);
+  composerParts.set(composer, built);
+  composer.replaceChildren(built.root);
+  built.field.focus();
 }
 
 /** Asks for a display name once; it is kept in this browser. */

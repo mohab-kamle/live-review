@@ -9,7 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { COMMENTS_FILE, HOST_PARAM, type ServerMessage } from '../shared/protocol.ts';
 import { createReviewServer, parseRouteSpec, type Route } from './proxy.ts';
 import { Room } from './room.ts';
-import { readComments, writeComments } from './store.ts';
+import { readStore, writeStore } from './store.ts';
 import { reachableHost, type Target } from './target.ts';
 import { downloadCloudflared, findCloudflared, startTunnel, type Tunnel } from './tunnel.ts';
 
@@ -96,7 +96,10 @@ function openRoom(options: SessionOptions, hostToken: string, commentsFile: stri
   const room = new Room({
     hostToken,
     maxReviewers: options.maxReviewers,
-    file: { read: () => readComments(commentsFile), write: (c) => writeComments(commentsFile, c) },
+    file: {
+      read: () => readStore(commentsFile),
+      write: (store) => writeStore(commentsFile, store),
+    },
     broadcast,
   });
   const guarded = (what: string, action: () => void) => {
@@ -165,7 +168,7 @@ export async function startSession(options: SessionOptions): Promise<Session> {
   const log = options.log ?? (() => {});
   const hostToken = options.hostToken ?? randomBytes(18).toString('base64url');
   const commentsFile = resolve(options.cwd ?? process.cwd(), COMMENTS_FILE);
-  readComments(commentsFile); // A broken file stops the start here, with its own message.
+  readStore(commentsFile); // A broken file stops the start here, with its own message.
   const routes = await resolveRoutes(options.proxies ?? []);
   const room = openRoom(options, hostToken, commentsFile);
   const server = createReviewServer({
