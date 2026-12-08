@@ -20,6 +20,7 @@ import {
   makeGo,
   numberComments,
   type Outcome,
+  stampSent,
 } from './store.ts';
 
 /** Cursor and outline colours. Each reads on white and on near-black. */
@@ -291,7 +292,11 @@ export class Room {
           seat.member.send({ type: 'refused', reason: made.reason });
           return;
         }
-        const comments = numberComments(stored.comments).comments;
+        const comments = stampSent(
+          numberComments(stored.comments).comments,
+          made.go.ids,
+          made.go.at,
+        );
         this.comments = comments;
         this.go = made.go;
         this.options.file.write({ comments, go: made.go });

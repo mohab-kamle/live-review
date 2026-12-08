@@ -71,6 +71,8 @@ export interface ReviewComment {
   updatedAt: string;
   /** When the text was last edited. */
   editedAt?: string;
+  /** When the comment went out to the agent in a go. */
+  sentAt?: string;
   /** Set only on the copy the author's own pages receive. */
   mine?: boolean;
 }
