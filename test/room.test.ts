@@ -232,6 +232,15 @@ describe('Room', () => {
     expect(room.people).toHaveLength(1);
   });
 
+  it('makes a tab opened before the host link a host tab once the host link arrives', () => {
+    const { join, room } = setUp();
+    const earlier = join('Hana', undefined, 'device-host');
+    join('Hana', TOKEN, 'device-host');
+    const welcomes = earlier.inbox.filter((message) => message.type === 'welcome');
+    expect(welcomes.at(-1)?.type === 'welcome' && welcomes.at(-1)?.you.role).toBe('host');
+    expect(room.people.map((person) => person.role)).toEqual(['host']);
+  });
+
   it('keeps the person and their cursor when one of their tabs closes', () => {
     const { join, room, broadcasts } = setUp();
     const first = join('Rae', undefined, 'device-aaaa');

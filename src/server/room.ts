@@ -220,8 +220,19 @@ export class Room {
     seat.person = { id, name: hello.name, role, colour };
     if (hello.device) this.devices.set(hello.device, { id, colour, host: role === 'host' });
     seat.member.send({ type: 'welcome', you: seat.person });
+    if (role === 'host') this.promoteOtherTabs(seat, seat.person);
     this.sendComments();
     this.broadcastPresence();
+  }
+
+  /** Tabs this person opened before proving they host become host tabs too, at once. */
+  private promoteOtherTabs(proven: Seat, host: Person): void {
+    for (const other of this.seats.values()) {
+      if (other === proven || other.person?.id !== host.id || other.person.role === 'host')
+        continue;
+      other.person = { ...other.person, role: 'host' };
+      other.member.send({ type: 'welcome', you: other.person });
+    }
   }
 
   private act(seat: Seat, person: Person, message: ClientMessage): void {
