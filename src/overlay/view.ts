@@ -115,6 +115,7 @@ export const STYLES = `
   max-width: calc(100vw - 32px); pointer-events: none; }
 /* The dock box is as wide as its widest card; only the cards themselves take clicks. */
 .dock > * { pointer-events: auto; }
+.finished summary { cursor: pointer; padding: 8px 2px; color: var(--lr-muted, inherit); }
 .card { background: var(--lr-paper); border: 1px solid var(--lr-line); border-radius: 10px;
   box-shadow: 0 6px 24px rgba(20, 24, 31, 0.14); }
 .bar { display: flex; align-items: center; gap: 4px; padding: 6px; flex-wrap: wrap; }
@@ -557,8 +558,10 @@ export function renderPanel(
   const isHost = state.me?.role === 'host';
   const byNumber = new Map(state.comments.map((comment) => [comment.number, comment]));
   const list = element('ol', { class: 'list' });
+  const finishedList = element('ol', { class: 'list' });
   for (const comment of state.comments) {
-    list.append(
+    const into = FINISHED.has(comment.status) ? finishedList : list;
+    into.append(
       commentItem(comment, {
         isHost,
         byNumber,
@@ -593,7 +596,31 @@ export function renderPanel(
   if (state.go) {
     head.push(element('div', { class: 'note' }, `Sent to the agent at ${clockTime(state.go.at)}`));
   }
-  panel.replaceChildren(...head, list);
+  panel.replaceChildren(...head, list, ...finishedGroup(finishedList, state));
+}
+
+/** Done and skipped comments: kept, but folded away so the open ones stand out. */
+const FINISHED = new Set<ReviewComment['status']>(['done', 'skipped']);
+
+/** Whether the folded group is open; kept here because every render rebuilds the panel. */
+let finishedOpen = false;
+
+function finishedGroup(finishedList: HTMLElement, state: OverlayState): HTMLElement[] {
+  const count = finishedList.childElementCount;
+  if (count === 0) return [];
+  const highlighted = state.comments.find((comment) => comment.id === state.highlight);
+  const open = finishedOpen || (highlighted !== undefined && FINISHED.has(highlighted.status));
+  const group = element(
+    'details',
+    { class: 'finished' },
+    element('summary', {}, `Done and skipped (${count})`),
+    finishedList,
+  ) as HTMLDetailsElement;
+  group.open = open;
+  group.addEventListener('toggle', () => {
+    finishedOpen = group.open;
+  });
+  return [group];
 }
 
 /** The composer's parts, kept so a redraw can show the picks without touching what is typed. */
