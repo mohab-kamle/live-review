@@ -1,4 +1,5 @@
-// Keeps the adapter copies in step with the one skill document and the package version.
+// Keeps the adapter copies in step with the one skill document and the package version: the plugin
+// skill and manifests, the plugin's own npx pins, the Gemini manifest and the lockfile version.
 // `npm run sync:adapters` writes them; `npm test` runs it with --check and fails when they drift.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,13 +29,39 @@ export function withVersion(relative) {
   return wanted;
 }
 
+/** A markdown file whose `npx live-review@x.y.z` pins and "pinned to" note follow the version. */
+export function withPins(relative) {
+  const current = read(relative);
+  const wanted = current
+    .replaceAll(/npx live-review@\d+\.\d+\.\d+/g, `npx live-review@${version}`)
+    .replaceAll(/(pinned to `)\d+\.\d+\.\d+(`)/g, `$1${version}$2`);
+  if (wanted === current && !current.includes(`live-review@${version}`)) {
+    throw new Error(`${relative} has no version pin to set.`);
+  }
+  return wanted;
+}
+
+/** The lockfile with its root and workspace entry versions kept equal to the package's. */
+export function withLockVersion(relative) {
+  const lock = JSON.parse(read(relative));
+  lock.version = version;
+  if (lock.packages?.['']) lock.packages[''].version = version;
+  return `${JSON.stringify(lock, null, 2)}\n`;
+}
+
 const targets = [
   ['plugins/claude-code/skills/live-review/SKILL.md', pluginSkill],
   [
     'plugins/claude-code/.claude-plugin/plugin.json',
     () => withVersion('plugins/claude-code/.claude-plugin/plugin.json'),
   ],
+  ['plugins/claude-code/README.md', () => withPins('plugins/claude-code/README.md')],
+  [
+    'plugins/claude-code/commands/review.md',
+    () => withPins('plugins/claude-code/commands/review.md'),
+  ],
   ['gemini-extension.json', () => withVersion('gemini-extension.json')],
+  ['package-lock.json', () => withLockVersion('package-lock.json')],
 ];
 
 const check = process.argv.includes('--check');
