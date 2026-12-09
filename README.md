@@ -1,5 +1,13 @@
 # live-review
 
+```bash
+claude plugin marketplace add mohab-kamle/live-review
+claude plugin install live-review@live-review
+```
+
+Adds a `/live-review:review` command to Claude Code that works the host-approved comments from a
+running session. No account needed.
+
 [![npm](https://img.shields.io/npm/v/live-review)](https://www.npmjs.com/package/live-review)
 [![CI](https://github.com/mohab-kamle/live-review/actions/workflows/ci.yml/badge.svg)](https://github.com/mohab-kamle/live-review/actions/workflows/ci.yml)
 [![licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
