@@ -1,7 +1,7 @@
 {
   "name": "live-review",
   "displayName": "Live Review",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Work the comments reviewers pin on your running app: list the ones the host approved, make the change, and mark them done.",
   "author": {
     "name": "Mohab Kamle",

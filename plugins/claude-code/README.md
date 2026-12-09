@@ -24,7 +24,7 @@ claude plugin install live-review@live-review
 
 ## Use it
 
-1. Start a session in your project: `npx live-review@0.4.0` (Node 18.17 or later).
+1. Start a session in your project: `npx live-review@0.4.1` (Node 18.17 or later).
 2. Share the reviewer link it prints and approve comments on the host link.
 3. Ask Claude to work the review, or run `/live-review:review`.
 
@@ -35,7 +35,7 @@ Claude runs the `live-review` command line in your project root: `comments list 
 
 - The plugin is Markdown only: one skill and one command. It has no hooks, no MCP server and no code
   of its own.
-- Those commands run the `live-review` package from npm through `npx`, pinned to `0.4.0`, so
+- Those commands run the `live-review` package from npm through `npx`, pinned to `0.4.1`, so
   `registry.npmjs.org` is the only host it fetches from. If your project already has live-review
   installed, `npx` uses that copy instead of downloading one.
 - Everything else stays on your machine: comments are read from and written to

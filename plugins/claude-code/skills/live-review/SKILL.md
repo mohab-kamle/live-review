@@ -1,6 +1,6 @@
 ---
 name: live-review
-description: Work the comments reviewers pin on a running app during a live-review session. Use when the user says a live review is running, asks you to "work the review comments", "pick up approved comments", "watch the review", or mentions live-review, npx live-review@0.4.0, or .live-review/comments.json. Covers listing host-approved comments, marking them working, making the scoped code change, and marking them done or skipped with a note.
+description: Work the comments reviewers pin on a running app during a live-review session. Use when the user says a live review is running, asks you to "work the review comments", "pick up approved comments", "watch the review", or mentions live-review, npx live-review@0.4.1, or .live-review/comments.json. Covers listing host-approved comments, marking them working, making the scoped code change, and marking them done or skipped with a note.
 ---
 
 # Live review: working reviewer comments
@@ -18,7 +18,7 @@ shows the change to everyone within seconds.
   land in `.live-review/comments.json` there, a folder that appears with the first comment.
   `comments list` prints `[]` both when nothing is approved yet and when no session has run here, so
   if the user expects work and there is no `.live-review/` at all, ask instead of assuming.
-- `npx live-review@0.4.0` uses the copy installed in the project when there is one, and downloads the
+- `npx live-review@0.4.1` uses the copy installed in the project when there is one, and downloads the
   package when there is not. Use it as written; if the user started the session another way, use the
   command they used.
 
@@ -43,7 +43,7 @@ you pick it up and as soon as you finish it.
 
 ## The loop
 
-During a session, run `npx live-review@0.4.0 comments wait-go` in the background and keep working on other
+During a session, run `npx live-review@0.4.1 comments wait-go` in the background and keep working on other
 things. It blocks until the host presses **Go**, prints the comments the host sent (in the same shape
 as `comments list --status approved`), marks them `working`, notes them as consumed and exits 0; it
 exits 2 if nothing arrives before `--timeout` (default 30 minutes). When it returns: work those
@@ -51,13 +51,13 @@ comments, mark each one done or skipped, then run `wait-go` again. Because it re
 it consumed, it never hands you the same batch twice.
 
 1. Get approved work, in whichever way fits the session:
-   - `npx live-review@0.4.0 comments wait-go` (the loop above), or
-   - `npx live-review@0.4.0 comments list --status approved --json` prints a JSON array, or
-   - `npx live-review@0.4.0 watch --once` blocks until at least one comment is approved, prints one JSON
-     line per comment, and exits. (`npx live-review@0.4.0 watch` without `--once` keeps running and prints
+   - `npx live-review@0.4.1 comments wait-go` (the loop above), or
+   - `npx live-review@0.4.1 comments list --status approved --json` prints a JSON array, or
+   - `npx live-review@0.4.1 watch --once` blocks until at least one comment is approved, prints one JSON
+     line per comment, and exits. (`npx live-review@0.4.1 watch` without `--once` keeps running and prints
      a line each time the host approves another; use it if you can monitor a long-running command.)
 2. For each comment, mark it if it is not marked yet:
-   `npx live-review@0.4.0 comments working <id>` (everyone sees "Working…").
+   `npx live-review@0.4.1 comments working <id>` (everyone sees "Working…").
 3. Find the code. Each comment has:
    - `page`: the URL path it was made on, such as `/pricing`;
    - `selector`: a CSS selector for the element, built from ids, `data-testid`, `aria-label` or
@@ -72,8 +72,8 @@ it consumed, it never hands you the same batch twice.
    Search the source for the snippet text, the test id or label in the selector, and the route for
    the page. Prefer a distinctive snippet phrase as the search key.
 4. Make the smallest change that does what the comment asks. Follow the project's own conventions.
-5. Mark it done with a short note of what changed: `npx live-review@0.4.0 comments done <id> "Made the
-   heading larger in Hero.tsx"`. Or, if you will not do it: `npx live-review@0.4.0 comments skip <id>
+5. Mark it done with a short note of what changed: `npx live-review@0.4.1 comments done <id> "Made the
+   heading larger in Hero.tsx"`. Or, if you will not do it: `npx live-review@0.4.1 comments skip <id>
    "Needs a product decision: ..."`.
 6. Go back to step 1 until nothing approved is left, then tell the user what you did.
 
@@ -84,4 +84,4 @@ Do not commit unless the user asked you to; the user reviews the result in the b
 - `wait-go` exits 2: nothing arrived in time. That is normal in a quiet session. Go back to other
   work, or tell the user you are still waiting, rather than polling in a tight loop.
 - Commands start failing and `.live-review/` is gone: the session ended. Stop and say so; ask the
-  user to start `npx live-review@0.4.0` again if they want more review rounds.
+  user to start `npx live-review@0.4.1` again if they want more review rounds.
