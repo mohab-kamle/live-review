@@ -1,9 +1,11 @@
 // Keeps the adapter copies in step with the one skill document and the package version: the plugin
-// skill and manifests, the plugin's own npx pins, the Gemini manifest and the lockfile version.
+// skill and manifests, the plugin's own npx pins, the Gemini manifest, the lockfile version and the
+// `init` example in the README.
 // `npm run sync:adapters` writes them; `npm test` runs it with --check and fails when they drift.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { INIT_EXAMPLE } from './init-example.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relative) => readFileSync(join(root, relative), 'utf8');
@@ -49,6 +51,19 @@ export function withLockVersion(relative) {
   return `${JSON.stringify(lock, null, 2)}\n`;
 }
 
+/** The README's copy of what `init` prints, kept equal to INIT_EXAMPLE line for line. */
+export function withInitExample(relative) {
+  const current = read(relative);
+  const wanted = current.replace(
+    /(It reads the project, writes the instructions each agent reads, and says what it did:\n\n```\n)[\s\S]*?(\n```)/,
+    (_, head, tail) => `${head}${INIT_EXAMPLE.join('\n')}${tail}`,
+  );
+  if (wanted === current && !current.includes(INIT_EXAMPLE.join('\n'))) {
+    throw new Error(`${relative} has no init example block to set.`);
+  }
+  return wanted;
+}
+
 const targets = [
   ['plugins/claude-code/skills/live-review/SKILL.md', pluginSkill],
   [
@@ -62,6 +77,7 @@ const targets = [
   ],
   ['gemini-extension.json', () => withVersion('gemini-extension.json')],
   ['package-lock.json', () => withLockVersion('package-lock.json')],
+  ['README.md', () => withInitExample('README.md')],
 ];
 
 const check = process.argv.includes('--check');

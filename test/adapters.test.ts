@@ -2,11 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { INIT_EXAMPLE } from '../scripts/init-example.mjs';
 import {
   CLAUDE_SKILL,
   COPILOT_FILE,
   CURSOR_RULE,
   detectAgents,
+  INIT_DONE,
   PORTABLE_SKILL,
   runInit,
   SNIPPET_START,
@@ -99,6 +101,16 @@ describe('init', () => {
       expect(written.split(SNIPPET_START)).toHaveLength(2);
       runInit(directory.path, sources);
       expect(readFileSync(file, 'utf8')).toBe(written);
+    } finally {
+      directory.remove();
+    }
+  });
+
+  it('prints exactly the example the README shows', () => {
+    const directory = project('.claude', '.gemini');
+    try {
+      const printed = [...runInit(directory.path, sources).map((line) => `- ${line}`), INIT_DONE];
+      expect(printed.join('\n')).toBe(INIT_EXAMPLE.join('\n'));
     } finally {
       directory.remove();
     }

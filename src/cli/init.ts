@@ -7,6 +7,9 @@ export const SNIPPET_START = '<!-- live-review:start -->';
 export const SNIPPET_END = '<!-- live-review:end -->';
 const IGNORE_LINE = '.live-review/';
 
+/** The last line `init` prints, once every step is done. */
+export const INIT_DONE = 'Done. Start a session with: npx live-review';
+
 /** The portable skill: the Agent Skills folder that Gemini CLI and other tools read. */
 export const PORTABLE_SKILL = '.agents/skills/live-review/SKILL.md';
 /** Where Claude Code reads a project skill. */

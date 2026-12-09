@@ -17,7 +17,7 @@ import {
   waitForGo,
   watchApproved,
 } from './comments.ts';
-import { runInit } from './init.ts';
+import { INIT_DONE, runInit } from './init.ts';
 import { announceUpdate } from './update-check.ts';
 
 /** The package's root: the nearest folder up from this file that holds package.json. */
@@ -262,7 +262,7 @@ function init(args: string[], io: Io): number {
   const snippet = readFileSync(fromRoot('agents', 'AGENTS.snippet.md'), 'utf8');
   const agents = values.agent === undefined ? [] : values.agent.split(',');
   for (const line of runInit(io.cwd, { skill, snippet }, { agents })) io.out(`- ${line}`);
-  io.out('Done. Start a session with: npx live-review');
+  io.out(INIT_DONE);
   return 0;
 }
 
