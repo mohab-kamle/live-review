@@ -15,6 +15,14 @@
   "documentationUrl": "https://github.com/mohab-kamle/live-review#readme",
   "supportUrl": "https://github.com/mohab-kamle/live-review/issues",
   "network": {
-    "hosts": ["registry.npmjs.org"]
+    "hosts": [
+      "registry.npmjs.org",
+      "github.com",
+      "release-assets.githubusercontent.com",
+      "api.trycloudflare.com",
+      "region1.v2.argotunnel.com",
+      "region2.v2.argotunnel.com",
+      "api.cloudflare.com"
+    ]
   }
 }

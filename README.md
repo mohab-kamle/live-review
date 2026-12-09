@@ -246,8 +246,9 @@ claude plugin install live-review@live-review
 ```
 
 Inside a session, `/plugin marketplace add mohab-kamle/live-review` then `/plugin install` does the
-same. The plugin is in [`plugins/claude-code`](plugins/claude-code) and is ready for the Claude plugin
-directory; it is Markdown only, and runs the same `npx live-review comments …` commands as below.
+same. The plugin is in [`plugins/claude-code`](plugins/claude-code), installed from this repository's
+marketplace by the commands above; it is Markdown only, and runs the same
+`npx live-review comments …` commands as below.
 
 ### Gemini CLI extension
 

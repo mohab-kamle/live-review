@@ -46,7 +46,7 @@ Claude runs the `live-review` command line in your project root: `comments list 
   `github.com/cloudflare/cloudflared` once and caches it. With `CLOUDFLARED` set or `cloudflared` on
   your `PATH`, nothing is downloaded.
 - Comments are read from and written to `.live-review/comments.json` in your project, which the
-  session you started maintains. Beyond those three hosts, nothing is sent anywhere.
+  session you started maintains. Beyond those three, nothing is sent anywhere.
 
 ## Licence
 
