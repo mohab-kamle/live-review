@@ -35,12 +35,18 @@ Claude runs the `live-review` command line in your project root: `comments list 
 
 - The plugin is Markdown only: one skill and one command. It has no hooks, no MCP server and no code
   of its own.
-- Those commands run the `live-review` package from npm through `npx`, pinned to `0.4.1`, so
-  `registry.npmjs.org` is the only host it fetches from. If your project already has live-review
-  installed, `npx` uses that copy instead of downloading one.
-- Everything else stays on your machine: comments are read from and written to
-  `.live-review/comments.json` in your project, which the session you started maintains. Nothing is
-  sent anywhere else.
+- Those commands run the `live-review` package from npm through `npx`, pinned to `0.4.1`. The
+  package comes from `registry.npmjs.org`, the same host the CLI asks once a day whether a newer
+  version exists. If your project already has live-review installed, `npx` uses that copy instead of
+  downloading one.
+- A session opens a Cloudflare quick tunnel, so the reviewer link is a `https://*.trycloudflare.com`
+  address. While it runs, traffic between reviewers and your dev server goes through Cloudflare's
+  edge. `--no-tunnel` keeps it on your machine and your local network instead.
+- If `cloudflared` is not already installed, the session downloads Cloudflare's official build from
+  `github.com/cloudflare/cloudflared` once and caches it. With `CLOUDFLARED` set or `cloudflared` on
+  your `PATH`, nothing is downloaded.
+- Comments are read from and written to `.live-review/comments.json` in your project, which the
+  session you started maintains. Beyond those three hosts, nothing is sent anywhere.
 
 ## Licence
 
